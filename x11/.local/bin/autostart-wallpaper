@@ -111,9 +111,9 @@ get_saved_wallpaper() {
     printf '%s\n' "$saved"
 }
 
-# Images are copied (so a later cache update doesn't disturb this monitor's
-# choice); videos are stored by path (copying multi-GB files per monitor per
-# run is wasteful, and video cache files are already side-specific).
+# Images are copied so a later cache update doesn't disturb this monitor's
+# choice; videos are stored by path (copying large files per monitor per run
+# is wasteful, and video cache files are already side-specific).
 save_output_wallpaper() {
     output="$1"
     image="$2"
@@ -137,6 +137,8 @@ save_output_wallpaper() {
     printf '%s\n' "$destination" > "$state_file"
 }
 
+# -cover preserves aspect ratio and crops to fill (like CSS background-size:
+# cover). Use this instead of -fill (which stretches) for still images.
 apply_hsetroot() {
     landscape_image="$1"
     portrait_image="${2:-$1}"
@@ -166,7 +168,7 @@ apply_hsetroot() {
             return 1
         }
         save_output_wallpaper "$output" "$image" || return 1
-        set -- "$@" -fill "$image"
+        set -- "$@" -cover "$image"
     done <<EOF_OUTPUTS
 $outputs
 EOF_OUTPUTS
@@ -229,6 +231,11 @@ clean_wallpaper() {
     pkill -f '[m]pv -wid WID' 2>/dev/null
 }
 
+# Known-good flag set. The only things that matter for old Intel (Gen7/HD4000)
+# are: --profile=fast (disables expensive post-processing), --scale=bilinear
+# (cheapest scaler), --hwdec=auto-safe (VAAPI for H.264, falls back cleanly
+# for codecs the hardware can't decode), and --panscan=1.0 (crop-to-fill so
+# the video keeps aspect ratio instead of stretching).
 launch_xwinwrap() {
     output="$1"
     geometry="$2"
@@ -241,15 +248,13 @@ launch_xwinwrap() {
 
     key=$(monitor_key "$output")
 
-    # Reverted to the flag set that was known-good with your previous script.
-    # -g first, standard -ni/-s/-st/-sp/-a/-ov combo, no -nf.
     setsid xwinwrap -g "$geometry" -ni -b -fs -s -st -sp -a -ov -- \
         mpv -wid WID \
             --no-audio \
+            --no-border \
             --no-osc \
             --no-osd-bar \
             --no-resume-playback \
-            --input-vo-cursor=no \
             --loop-file=inf \
             --no-pause \
             --idle=yes \
@@ -260,14 +265,7 @@ launch_xwinwrap() {
             --panscan=1.0 \
             "$video" >> "$LOG_TARGET" 2>&1 &
 
-    pid=$!
-    sleep 0.2
-    if kill -0 "$pid" 2>/dev/null; then
-        printf '%s %s\n' "$pid" "$geometry" > "$PID_DIR/$key.pid"
-        return 0
-    fi
-    log "xwinwrap died immediately for $output (see $LOG_TARGET)"
-    return 1
+    printf '%s %s\n' "$!" "$geometry" > "$PID_DIR/$key.pid"
 }
 
 apply_xwinwrap() {
@@ -347,10 +345,10 @@ apply_mixed_wallpapers() {
             [ -s "$placeholder" ] || placeholder="$DWALL"
             [ -s "$placeholder" ] || placeholder="$DVWALL"
             [ -s "$placeholder" ] || placeholder="$chosen"
-            set -- "$@" -fill "$placeholder"
+            set -- "$@" -cover "$placeholder"
             save_output_wallpaper "$output" "$chosen" || log "save failed: $output"
         else
-            set -- "$@" -fill "$chosen"
+            set -- "$@" -cover "$chosen"
             save_output_wallpaper "$output" "$chosen" || log "save failed: $output"
         fi
     done <<EOF_OUTPUTS
@@ -416,7 +414,6 @@ download_video() {
     if curl --connect-timeout 5 --max-time 300 --retry 2 -fLsS "$url" -o "$temporary" 2>/dev/null \
         && [ -s "$temporary" ] \
         && mv -f "$temporary" "$destination"; then
-        # Drop the previous extension's file so we don't accumulate stale copies.
         base="${destination%.*}"
         for old in "${base}".*; do
             [ -f "$old" ] || continue
