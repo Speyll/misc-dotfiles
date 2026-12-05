@@ -234,13 +234,35 @@ launch_xwinwrap() {
     geometry="$2"
     video="$3"
     [ -s "$video" ] || return 1
-    command -v xwinwrap >/dev/null 2>&1 || { echo "Error: xwinwrap is not installed." >&2; return 1; }
-    command -v mpv >/dev/null 2>&1 || { echo "Error: mpv is not installed." >&2; return 1; }
-    command -v setsid >/dev/null 2>&1 || { echo "Error: setsid is required." >&2; return 1; }
+
+    command -v xwinwrap >/dev/null 2>&1 || { echo "Error: xwinwrap not installed." >&2; return 1; }
+    command -v mpv      >/dev/null 2>&1 || { echo "Error: mpv not installed." >&2; return 1; }
+    command -v setsid   >/dev/null 2>&1 || { echo "Error: setsid required." >&2; return 1; }
+
     key=$(monitor_key "$output")
-    setsid xwinwrap -g "$geometry" -ni -b -fs -s -st -sp -a -ov -- \
-        mpv -wid WID --no-audio --loop-file=inf --no-osc --no-osd-bar \
-        "$video" >> "$LOG_TARGET" 2>&1 &
+
+    # Intel HD 4000 / Gen7: force VAAPI (H.264 hardware decode), avoid
+    # auto-safe which may pick a path that requires shader copy-backs.
+    # --profile=fast on this class of hardware is a massive win.
+    setsid xwinwrap -b -nf -fs -ov -g "$geometry" -- \
+        mpv -wid WID \
+            --no-audio \
+            --no-border \
+            --no-osc \
+            --no-osd-bar \
+            --no-resume-playback \
+            --input-vo-cursor=no \
+            --loop-file=inf \
+            --no-pause \
+            --idle=yes \
+            --hwdec=vaapi \
+            --vo=gpu \
+            --gpu-context=x11 \
+            --profile=fast \
+            --scale=bilinear \
+            --panscan=1.0 \
+            "$video" >> "$LOG_TARGET" 2>&1 &
+
     printf '%s %s\n' "$!" "$geometry" > "$PID_DIR/$key.pid"
 }
 
