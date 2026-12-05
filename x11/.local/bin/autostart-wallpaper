@@ -16,10 +16,9 @@ CACHE_VWALL="$CACHE_DIR/vert_wall.jpg"
 CACHE_VID_LANDSCAPE="$CACHE_DIR/landscape_vid.mp4"
 CACHE_VID_PORTRAIT="$CACHE_DIR/portrait_vid.mp4"
 
-# Redirect background process output here (avoids >> "" when LOG is unset)
 LOG_TARGET="${LOG:-/dev/null}"
+VIDEO_FALLBACK_PREFERENCE="${VIDEO_FALLBACK_PREFERENCE:-still}"
 
-# Keep the X11 script's existing names, but accept the Wayland script's names too.
 DWALL="${DWALL:-${WALL_LANDSCAPE:-}}"
 DVWALL="${DVWALL:-${WALL_PORTRAIT:-$DWALL}}"
 P_WALL="${P_WALL:-${ONLINE_WALL_LANDSCAPE:-}}"
@@ -30,12 +29,6 @@ P_VVID="${P_VVID:-${ONLINE_VID_PORTRAIT:-}}"
 WALL_DIR="${WALL_DIR:-${XDG_PICTURES_DIR:-$HOME/Pictures}/walls}"
 [ -d "$WALL_DIR" ] || [ ! -d "$HOME/pictures/walls" ] || WALL_DIR="$HOME/pictures/walls"
 
-# Fallback preference when the matching-orientation video is unavailable:
-#   "still" (default) = matching video -> matching still -> opposite video -> opposite still
-#   "video"           = matching video -> opposite video -> matching still -> opposite still
-VIDEO_FALLBACK_PREFERENCE="${VIDEO_FALLBACK_PREFERENCE:-still}"
-
-# --- Logging / tracking / defensive helpers ---
 log() {
     [ -n "$LOG" ] || return 0
     printf '[%s] %s\n' "$(date '+%F %T' 2>/dev/null || date)" "$*" >> "$LOG" 2>/dev/null
@@ -46,17 +39,18 @@ track_bg() {
 }
 
 _t() {
-    if command -v timeout >/dev/null 2>&1; then
-        timeout 2 "$@"
-    else
-        "$@"
-    fi
+    if command -v timeout >/dev/null 2>&1; then timeout 2 "$@"; else "$@"; fi
 }
 
-# --- X11 output detection: output:orientation:geometry, ordered by position ---
+is_video_path() {
+    case "$1" in
+        *.mp4|*.mkv|*.webm|*.avi|*.mov|*.MP4|*.MKV|*.WEBM|*.AVI|*.MOV) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 get_orient() {
     command -v xrandr >/dev/null 2>&1 || return 1
-
     _t xrandr 2>/dev/null | awk '
         / connected/ {
             output = $1
@@ -87,17 +81,13 @@ fetch_url() {
     curl --connect-timeout 3 --max-time 6 -fsSL "$1" 2>/dev/null | shuf -n1 | tr -d '\r\n'
 }
 
-# Prefer feed lines that actually look like video URLs.
 fetch_video_url() {
     feed_url="$1"
     [ -n "$feed_url" ] || return 0
-
     raw=$(curl --connect-timeout 3 --max-time 6 -fsSL "$feed_url" 2>/dev/null \
         | awk 'NF { sub(/\r$/, ""); print }')
     [ -n "$raw" ] || return 0
-
-    filtered=$(printf '%s\n' "$raw" \
-        | grep -iE '\.(mp4|m4v|webm|ogv|mkv|avi|mov)([?#].*)?$' 2>/dev/null)
+    filtered=$(printf '%s\n' "$raw" | grep -iE '\.(mp4|m4v|webm|ogv|mkv|avi|mov)([?#].*)?$' 2>/dev/null)
     if [ -n "$filtered" ]; then
         printf '%s\n' "$filtered" | shuf -n1 | tr -d '\r\n'
     else
@@ -121,10 +111,20 @@ get_saved_wallpaper() {
     printf '%s\n' "$saved"
 }
 
+# Images are copied (so a later cache update doesn't disturb this monitor's
+# choice); videos are stored by path (copying multi-GB files per monitor per
+# run is wasteful, and video cache files are already side-specific).
 save_output_wallpaper() {
     output="$1"
     image="$2"
     key=$(monitor_key "$output")
+    state_file=$(wallpaper_state_file "$output")
+
+    if is_video_path "$image"; then
+        printf '%s\n' "$image" > "$state_file"
+        return 0
+    fi
+
     ext=${image##*.}
     case "$ext" in
         jpg|jpeg|png|webp|bmp|gif) ;;
@@ -132,49 +132,27 @@ save_output_wallpaper() {
     esac
     destination="$OUTPUT_STATE/$key.$ext"
     temporary="$destination.$$"
-
     cp -f "$image" "$temporary" || return 1
     mv -f "$temporary" "$destination" || return 1
-    printf '%s\n' "$destination" > "$(wallpaper_state_file "$output")"
+    printf '%s\n' "$destination" > "$state_file"
 }
 
-# Is this path a video (i.e. unusable for hsetroot)?
-is_video_path() {
-    case "$1" in
-        *.mp4|*.mkv|*.webm|*.avi|*.mov|*.MP4|*.MKV|*.WEBM|*.AVI|*.MOV) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
-# hsetroot applies -fill arguments in X screen/output order. The small state
-# files let a one-monitor override preserve the last image assigned elsewhere.
 apply_hsetroot() {
     landscape_image="$1"
     portrait_image="${2:-$1}"
     target_monitor="$3"
     outputs=$(get_orient)
-
-    [ -n "$outputs" ] || {
-        echo "Error: No active X11 outputs found." >&2
-        return 1
-    }
-
+    [ -n "$outputs" ] || { echo "Error: No active X11 outputs found." >&2; return 1; }
     if [ -n "$target_monitor" ] && ! printf '%s\n' "$outputs" | awk -F: -v wanted="$target_monitor" '$1 == wanted { found=1 } END { exit !found }'; then
         echo "Error: X11 output '$target_monitor' is not active." >&2
         return 1
     fi
-
     set --
     while IFS=: read -r output orientation geometry; do
         [ -n "$output" ] || continue
-
         if [ -n "$target_monitor" ] && [ "$output" != "$target_monitor" ]; then
             image=$(get_saved_wallpaper "$output") || image=""
-            # A previously-saved video path can't be -fill'd; fall back to the
-            # configured image so we don't error out mid-hsetroot.
-            if [ -n "$image" ] && is_video_path "$image"; then
-                image=""
-            fi
+            if [ -n "$image" ] && is_video_path "$image"; then image=""; fi
             [ -n "$image" ] || {
                 image="$landscape_image"
                 [ "$orientation" != portrait ] || image="$portrait_image"
@@ -183,38 +161,31 @@ apply_hsetroot() {
             image="$landscape_image"
             [ "$orientation" != portrait ] || image="$portrait_image"
         fi
-
         [ -n "$image" ] && [ -s "$image" ] || {
             echo "Error: No usable wallpaper for output '$output'." >&2
             return 1
         }
-
         save_output_wallpaper "$output" "$image" || return 1
         set -- "$@" -fill "$image"
     done <<EOF_OUTPUTS
 $outputs
 EOF_OUTPUTS
-
     [ "$#" -gt 0 ] && hsetroot "$@"
 }
 
-# Each xwinwrap + mpv pair is launched in its own process group.
 stop_pidfile() {
     pid_file="$1"
     [ -r "$pid_file" ] || return 0
-
     read -r pid geometry < "$pid_file"
     case "$pid" in
         ''|*[!0-9]*) rm -f "$pid_file"; return 0 ;;
     esac
-
     comm=$(ps -p "$pid" -o comm= 2>/dev/null | tr -d '[:space:]')
     args=$(ps -p "$pid" -o args= 2>/dev/null)
     case "$args" in
         *"xwinwrap -g $geometry "*) ;;
         *) rm -f "$pid_file"; return 0 ;;
     esac
-
     if [ "$comm" = xwinwrap ]; then
         pgid=$(ps -p "$pid" -o pgid= 2>/dev/null | tr -d '[:space:]')
         if [ "$pgid" = "$pid" ]; then
@@ -225,18 +196,14 @@ stop_pidfile() {
             kill -TERM "$pid" 2>/dev/null
         fi
     fi
-
     rm -f "$pid_file"
 }
 
 clean_wallpaper() {
     target_monitor="$1"
-
     if [ -n "$target_monitor" ]; then
         key=$(monitor_key "$target_monitor")
-        pid_file="$PID_DIR/$key.pid"
-        stop_pidfile "$pid_file"
-
+        stop_pidfile "$PID_DIR/$key.pid"
         geometry=$(get_orient | awk -F: -v wanted="$target_monitor" '$1 == wanted { print $3; exit }')
         if [ -n "$geometry" ]; then
             ps -eo pid=,pgid=,comm=,args= 2>/dev/null | while read -r pid pgid comm args; do
@@ -255,11 +222,9 @@ clean_wallpaper() {
         fi
         return
     fi
-
     for pid_file in "$PID_DIR"/*.pid; do
         [ -f "$pid_file" ] && stop_pidfile "$pid_file"
     done
-
     pkill -x xwinwrap 2>/dev/null
     pkill -f '[m]pv -wid WID' 2>/dev/null
 }
@@ -268,27 +233,15 @@ launch_xwinwrap() {
     output="$1"
     geometry="$2"
     video="$3"
-
     [ -s "$video" ] || return 1
-    command -v xwinwrap >/dev/null 2>&1 || {
-        echo "Error: xwinwrap is not installed." >&2
-        return 1
-    }
-    command -v mpv >/dev/null 2>&1 || {
-        echo "Error: mpv is not installed." >&2
-        return 1
-    }
-    command -v setsid >/dev/null 2>&1 || {
-        echo "Error: setsid is required for safe per-output video cleanup." >&2
-        return 1
-    }
-
+    command -v xwinwrap >/dev/null 2>&1 || { echo "Error: xwinwrap is not installed." >&2; return 1; }
+    command -v mpv >/dev/null 2>&1 || { echo "Error: mpv is not installed." >&2; return 1; }
+    command -v setsid >/dev/null 2>&1 || { echo "Error: setsid is required." >&2; return 1; }
     key=$(monitor_key "$output")
     setsid xwinwrap -g "$geometry" -ni -b -fs -s -st -sp -a -ov -- \
         mpv -wid WID --no-audio --loop-file=inf --no-osc --no-osd-bar \
         "$video" >> "$LOG_TARGET" 2>&1 &
-    pid=$!
-    printf '%s %s\n' "$pid" "$geometry" > "$PID_DIR/$key.pid"
+    printf '%s %s\n' "$!" "$geometry" > "$PID_DIR/$key.pid"
 }
 
 apply_xwinwrap() {
@@ -296,40 +249,24 @@ apply_xwinwrap() {
     portrait_video="${2:-$1}"
     target_monitor="$3"
     outputs=$(get_orient)
-
-    [ -n "$outputs" ] || {
-        echo "Error: No active X11 outputs found." >&2
-        return 1
-    }
-
+    [ -n "$outputs" ] || { echo "Error: No active X11 outputs found." >&2; return 1; }
     if [ -n "$target_monitor" ] && ! printf '%s\n' "$outputs" | awk -F: -v wanted="$target_monitor" '$1 == wanted { found=1 } END { exit !found }'; then
         echo "Error: X11 output '$target_monitor' is not active." >&2
         return 1
     fi
-
     while IFS=: read -r output orientation geometry; do
         [ -n "$output" ] || continue
         [ -z "$target_monitor" ] || [ "$output" = "$target_monitor" ] || continue
-
         video="$landscape_video"
         [ "$orientation" != portrait ] || video="$portrait_video"
         [ -s "$video" ] || video="$landscape_video"
-        [ -s "$video" ] || {
-            echo "Error: No usable video for output '$output'." >&2
-            continue
-        }
-
+        [ -s "$video" ] || { echo "Error: No usable video for output '$output'." >&2; continue; }
         launch_xwinwrap "$output" "$geometry" "$video"
     done <<EOF_OUTPUTS
 $outputs
 EOF_OUTPUTS
 }
 
-# Mixed: per-monitor choice between video and image, each routed to the right
-# renderer. hsetroot always covers the whole screen (so video monitors get a
-# placeholder image that xwinwrap immediately paints over); video monitors then
-# get an xwinwrap + mpv overlay. Per-monitor state is saved for both kinds so
-# a later CLI override can keep the other monitors' choices.
 apply_mixed_wallpapers() {
     landscape_video="$1"
     portrait_video="$2"
@@ -338,18 +275,11 @@ apply_mixed_wallpapers() {
     target_monitor="$5"
 
     outputs=$(get_orient)
-    [ -n "$outputs" ] || {
-        echo "Error: No active X11 outputs found." >&2
-        return 1
-    }
-
+    [ -n "$outputs" ] || { echo "Error: No active X11 outputs found." >&2; return 1; }
     if [ -n "$target_monitor" ] && ! printf '%s\n' "$outputs" | awk -F: -v wanted="$target_monitor" '$1 == wanted { found=1 } END { exit !found }'; then
         echo "Error: X11 output '$target_monitor' is not active." >&2
         return 1
     fi
-
-    video_queue_file=$(mktemp 2>/dev/null || printf '/tmp/autostart-wp-vq.%s' "$$")
-    : > "$video_queue_file"
 
     set --
     while IFS=: read -r output orientation geometry; do
@@ -357,66 +287,45 @@ apply_mixed_wallpapers() {
         [ -z "$target_monitor" ] || [ "$output" = "$target_monitor" ] || continue
 
         if [ "$orientation" = portrait ]; then
-            match_vid="$portrait_video"
-            match_img="$portrait_image"
-            opp_vid="$landscape_video"
-            opp_img="$landscape_image"
+            match_vid="$portrait_video"; match_img="$portrait_image"
+            opp_vid="$landscape_video"; opp_img="$landscape_image"
         else
-            match_vid="$landscape_video"
-            match_img="$landscape_image"
-            opp_vid="$portrait_video"
-            opp_img="$portrait_image"
+            match_vid="$landscape_video"; match_img="$landscape_image"
+            opp_vid="$portrait_video"; opp_img="$portrait_image"
         fi
 
-        chosen=""
-        is_video=0
-
+        chosen=""; is_vid=0
         if [ "$VIDEO_FALLBACK_PREFERENCE" = "video" ]; then
-            if [ -s "$match_vid" ]; then
-                chosen="$match_vid"; is_video=1
-            elif [ -s "$opp_vid" ]; then
-                chosen="$opp_vid"; is_video=1
+            if   [ -s "$match_vid" ]; then chosen="$match_vid"; is_vid=1
+            elif [ -s "$opp_vid" ];   then chosen="$opp_vid";   is_vid=1
                 log "$output ($orientation): no matching video; using opposite video"
-            elif [ -s "$match_img" ]; then
-                chosen="$match_img"
-            elif [ -s "$opp_img" ]; then
-                chosen="$opp_img"
+            elif [ -s "$match_img" ]; then chosen="$match_img"
+            elif [ -s "$opp_img" ];   then chosen="$opp_img"
                 log "$output ($orientation): no video; using opposite still"
             fi
         else
-            if [ -s "$match_vid" ]; then
-                chosen="$match_vid"; is_video=1
-            elif [ -s "$match_img" ]; then
-                chosen="$match_img"
-            elif [ -s "$opp_vid" ]; then
-                chosen="$opp_vid"; is_video=1
+            if   [ -s "$match_vid" ]; then chosen="$match_vid"; is_vid=1
+            elif [ -s "$match_img" ]; then chosen="$match_img"
+            elif [ -s "$opp_vid" ];   then chosen="$opp_vid";   is_vid=1
                 log "$output ($orientation): no matching media; using opposite video"
-            elif [ -s "$opp_img" ]; then
-                chosen="$opp_img"
+            elif [ -s "$opp_img" ];   then chosen="$opp_img"
                 log "$output ($orientation): no matching media; using opposite still"
             fi
         fi
 
-        if [ -z "$chosen" ]; then
-            log "$output ($orientation): no media available; leaving unchanged"
-            continue
-        fi
+        [ -n "$chosen" ] || { log "$output ($orientation): no media; leaving unchanged"; continue; }
 
-        if [ "$is_video" -eq 1 ]; then
-            # Placeholder for hsetroot. Covered by xwinwrap, but keeps the root
-            # sane if xwinwrap briefly fails.
+        if [ "$is_vid" -eq 1 ]; then
             placeholder="$match_img"
             [ -s "$placeholder" ] || placeholder="$opp_img"
             [ -s "$placeholder" ] || placeholder="$DWALL"
             [ -s "$placeholder" ] || placeholder="$DVWALL"
             [ -s "$placeholder" ] || placeholder="$chosen"
-
             set -- "$@" -fill "$placeholder"
-            printf '%s|%s|%s\n' "$output" "$geometry" "$chosen" >> "$video_queue_file"
-            save_output_wallpaper "$output" "$chosen" || log "save_output_wallpaper failed for $output"
+            save_output_wallpaper "$output" "$chosen" || log "save failed: $output"
         else
             set -- "$@" -fill "$chosen"
-            save_output_wallpaper "$output" "$chosen" || log "save_output_wallpaper failed for $output"
+            save_output_wallpaper "$output" "$chosen" || log "save failed: $output"
         fi
     done <<EOF_OUTPUTS
 $outputs
@@ -424,12 +333,17 @@ EOF_OUTPUTS
 
     [ "$#" -gt 0 ] && hsetroot "$@" || log "hsetroot failed"
 
-    while IFS='|' read -r output geometry video; do
+    # Second pass: any monitor whose saved wallpaper is a video gets xwinwrap.
+    while IFS=: read -r output orientation geometry; do
         [ -n "$output" ] || continue
-        launch_xwinwrap "$output" "$geometry" "$video" \
-            || log "xwinwrap launch failed for $output ($video)"
-    done < "$video_queue_file"
-    rm -f "$video_queue_file"
+        [ -z "$target_monitor" ] || [ "$output" = "$target_monitor" ] || continue
+        saved=$(get_saved_wallpaper "$output" 2>/dev/null) || continue
+        is_video_path "$saved" || continue
+        launch_xwinwrap "$output" "$geometry" "$saved" \
+            || log "xwinwrap launch failed for $output"
+    done <<EOF_OUTPUTS
+$outputs
+EOF_OUTPUTS
 }
 
 apply_theme_auto() {
@@ -446,75 +360,66 @@ apply_theme_fixed() {
 }
 
 download_image() {
-    url="$1"
-    destination="$2"
-    temporary="$destination.part.$$"
+    url="$1"; destination="$2"; temporary="$destination.part.$$"
     [ -n "$url" ] || return 1
     rm -f "$temporary"
-    if curl --connect-timeout 3 --max-time 15 -fsSL "$url" -o "$temporary" 2>/dev/null && [ -s "$temporary" ]; then
-        mv -f "$temporary" "$destination"
-    else
-        rm -f "$temporary"
-        return 1
+    if curl --connect-timeout 3 --max-time 60 --retry 1 -fLsS "$url" -o "$temporary" 2>/dev/null \
+        && [ -s "$temporary" ] \
+        && mv -f "$temporary" "$destination"; then
+        return 0
     fi
+    rm -f "$temporary"
+    return 1
 }
 
 download_video() {
-    url="$1"
-    destination="$2"
-    orientation="$3"
+    url="$1"; destination="$2"
     [ -n "$url" ] || return 1
 
-    if command -v yt-dlp >/dev/null 2>&1; then
-        base="$destination.download.$$"
-        case "$orientation" in
-            portrait) format='bestvideo[width<=?1080]/bestvideo' ;;
-            *)        format='bestvideo[height<=?1080]/bestvideo' ;;
-        esac
-        rm -f "$base".*
-        if yt-dlp --no-playlist --no-part --no-progress --force-overwrites \
-            -f "$format" -o "$base.%(ext)s" "$url" >/dev/null 2>&1; then
-            downloaded=$(find "$CACHE_DIR" -maxdepth 1 -type f -name "$(basename "$base").*" -print | head -n 1)
-            if [ -n "$downloaded" ] && [ -s "$downloaded" ]; then
-                mv -f "$downloaded" "$destination"
-                rm -f "$base".*
-                return 0
-            fi
-        fi
-        rm -f "$base".*
-        return 1
-    fi
+    url_path=${url%%\?*}; url_path=${url_path%%\#*}
+    filename=${url_path##*/}
+    case "$filename" in *.*) extension=${filename##*.} ;; *) return 1 ;; esac
+    extension=$(printf '%s' "$extension" | tr '[:upper:]' '[:lower:]')
+    case "$extension" in
+        mp4|m4v|webm|ogv|mkv|avi|mov) ;;
+        *) return 1 ;;
+    esac
 
     temporary="$destination.part.$$"
     rm -f "$temporary"
-    if curl --connect-timeout 5 --max-time 30 -fsSL "$url" -o "$temporary" 2>/dev/null && [ -s "$temporary" ]; then
-        mv -f "$temporary" "$destination"
-    else
-        rm -f "$temporary"
-        return 1
+    if curl --connect-timeout 5 --max-time 300 --retry 2 -fLsS "$url" -o "$temporary" 2>/dev/null \
+        && [ -s "$temporary" ] \
+        && mv -f "$temporary" "$destination"; then
+        # Drop the previous extension's file so we don't accumulate stale copies.
+        base="${destination%.*}"
+        for old in "${base}".*; do
+            [ -f "$old" ] || continue
+            [ "$old" = "$destination" ] && continue
+            case "$old" in *.part.*) continue ;; esac
+            rm -f "$old"
+        done
+        return 0
     fi
+    rm -f "$temporary"
+    return 1
 }
 
-# Retry with fresh URLs from the feed.
 download_best_video() {
-    feed_url="$1"
-    destination="$2"
-    orientation="$3"
-    attempts="${4:-2}"
+    feed_url="$1"; destination="$2"; attempts="${3:-2}"
     i=0
     while [ "$i" -lt "$attempts" ]; do
         i=$((i+1))
         url=$(fetch_video_url "$feed_url")
         [ -n "$url" ] || return 1
-        if download_video "$url" "$destination" "$orientation"; then
+        if download_video "$url" "$destination"; then
+            printf '%s\n' "$destination"
             return 0
         fi
-        log "Download failed (attempt $i/$attempts) for $orientation video: $url"
+        log "Download failed (attempt $i/$attempts): $url"
     done
     return 1
 }
 
-# --- Kill background work from previous runs ---
 kill_tracked_runs() {
     if [ -f "$PID_FILE" ]; then
         prev=$(cat "$PID_FILE" 2>/dev/null)
@@ -539,21 +444,15 @@ kill_tracked_runs() {
     printf '%s\n' "$$" > "$PID_FILE"
 }
 
-# --- Purge stale partial downloads ---
 find "$CACHE_DIR" -maxdepth 1 -name '*.part.*' -mmin +10 -delete 2>/dev/null
 
-# --- Serialized cleanup phase (prevents rerun hangs) ---
 exec 8>"$LOCK_FILE"
 if flock -w 5 8; then
     kill_tracked_runs
-    if [ "$#" -gt 0 ]; then
-        clean_wallpaper "${2:-}"
-    else
-        clean_wallpaper
-    fi
+    if [ "$#" -gt 0 ]; then clean_wallpaper "${2:-}"; else clean_wallpaper; fi
     flock -u 8
 else
-    log "WARNING: could not acquire cleanup lock; continuing without serialization"
+    log "WARNING: could not acquire cleanup lock"
 fi
 exec 8>&-
 
@@ -561,16 +460,10 @@ exec 8>&-
 if [ "$#" -gt 0 ]; then
     TARGET="$1"
     MONITOR="${2:-}"
-
-    [ -f "$TARGET" ] || {
-        echo "Error: File '$TARGET' not found." >&2
-        exit 1
-    }
+    [ -f "$TARGET" ] || { echo "Error: File '$TARGET' not found." >&2; exit 1; }
 
     if is_video_path "$TARGET"; then
-        if [ "$TARGET" != "$CACHE_VID_LANDSCAPE" ]; then
-            cp -f "$TARGET" "$CACHE_VID_LANDSCAPE" || exit 1
-        fi
+        [ "$TARGET" = "$CACHE_VID_LANDSCAPE" ] || cp -f "$TARGET" "$CACHE_VID_LANDSCAPE" || exit 1
         apply_xwinwrap "$CACHE_VID_LANDSCAPE" "$CACHE_VID_LANDSCAPE" "$MONITOR"
     else
         extension=${TARGET##*.}
@@ -593,7 +486,7 @@ if [ "$THEME_MODE" = fixed ] && command -v flavours >/dev/null 2>&1; then
     track_bg $!
 fi
 
-# --- Full session startup (cleanup already done under lock) ---
+# --- Full session startup ---
 case "$MODE" in
     *random-online)
         if [ -s "$DWALL" ]; then
@@ -601,11 +494,9 @@ case "$MODE" in
             apply_theme_auto "$DWALL" &
             track_bg $!
         fi
-
         (
             landscape_url=$(fetch_url "$P_WALL")
             portrait_url=$(fetch_url "$P_VWALL")
-
             if [ -n "$landscape_url" ]; then
                 download_image "$landscape_url" "$CACHE_WALL" &
                 p1=$!
@@ -616,7 +507,6 @@ case "$MODE" in
                 else
                     wait "$p1" 2>/dev/null
                 fi
-
                 if [ -s "$CACHE_WALL" ]; then
                     portrait_image="$CACHE_WALL"
                     [ ! -s "$CACHE_VWALL" ] || portrait_image="$CACHE_VWALL"
@@ -636,7 +526,6 @@ case "$MODE" in
         portrait=$(find "$WALL_DIR" -maxdepth 1 -type f -name 'vert-*' \
             \( -name '*.jpg' -o -name '*.jpeg' -o -name '*.png' -o -name '*.webp' \) \
             2>/dev/null | shuf -n1)
-
         landscape="${landscape:-$DWALL}"
         portrait="${portrait:-${DVWALL:-$landscape}}"
         apply_hsetroot "$landscape" "$portrait"
@@ -645,23 +534,18 @@ case "$MODE" in
         ;;
 
     *mpv-online|*mpvpaper-online)
-        # Show configured local wallpapers while online assets download.
         if [ -s "$DWALL" ]; then
             apply_hsetroot "$DWALL" "${DVWALL:-$DWALL}"
             apply_theme_auto "$DWALL" &
             track_bg $!
         fi
-
         (
-            landscape_video=""
-            portrait_video=""
-            landscape_image=""
-            portrait_image=""
+            landscape_video=""; portrait_video=""
+            landscape_image=""; portrait_image=""
 
-            # Landscape: animated first, still fallback.
-            landscape_video=$(download_best_video "$P_VID" "$CACHE_VID_LANDSCAPE" landscape 2 2>/dev/null)
+            landscape_video=$(download_best_video "$P_VID" "$CACHE_VID_LANDSCAPE" 2)
             if [ -z "$landscape_video" ]; then
-                log "Landscape animated feed empty/unavailable; trying landscape still feed"
+                log "Landscape animated feed empty; trying still feed"
                 image_url=$(fetch_url "$P_WALL")
                 if [ -n "$image_url" ] && download_image "$image_url" "$CACHE_WALL"; then
                     landscape_image="$CACHE_WALL"
@@ -670,19 +554,14 @@ case "$MODE" in
                 fi
             fi
 
-            # Portrait: animated first, still fallback.
-            portrait_video=$(download_best_video "$P_VVID" "$CACHE_VID_PORTRAIT" portrait 2 2>/dev/null)
+            portrait_video=$(download_best_video "$P_VVID" "$CACHE_VID_PORTRAIT" 2)
             if [ -z "$portrait_video" ]; then
-                log "Portrait animated feed empty/unavailable; trying portrait still feed"
+                log "Portrait animated feed empty; trying still feed"
                 image_url=$(fetch_url "$P_VWALL")
                 if [ -n "$image_url" ] && download_image "$image_url" "$CACHE_VWALL"; then
                     portrait_image="$CACHE_VWALL"
-                    log "Downloaded portrait still: $image_url"
                 elif [ -s "$DVWALL" ]; then
                     portrait_image="$DVWALL"
-                    log "Using local portrait still fallback: $DVWALL"
-                else
-                    log "No portrait still available"
                 fi
             fi
 
