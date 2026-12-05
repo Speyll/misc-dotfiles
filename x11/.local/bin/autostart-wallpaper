@@ -241,13 +241,11 @@ launch_xwinwrap() {
 
     key=$(monitor_key "$output")
 
-    # Intel HD 4000 / Gen7: force VAAPI (H.264 hardware decode), avoid
-    # auto-safe which may pick a path that requires shader copy-backs.
-    # --profile=fast on this class of hardware is a massive win.
-    setsid xwinwrap -b -nf -fs -ov -g "$geometry" -- \
+    # Reverted to the flag set that was known-good with your previous script.
+    # -g first, standard -ni/-s/-st/-sp/-a/-ov combo, no -nf.
+    setsid xwinwrap -g "$geometry" -ni -b -fs -s -st -sp -a -ov -- \
         mpv -wid WID \
             --no-audio \
-            --no-border \
             --no-osc \
             --no-osd-bar \
             --no-resume-playback \
@@ -255,15 +253,21 @@ launch_xwinwrap() {
             --loop-file=inf \
             --no-pause \
             --idle=yes \
-            --hwdec=vaapi \
+            --hwdec=auto-safe \
             --vo=gpu \
-            --gpu-context=x11 \
             --profile=fast \
             --scale=bilinear \
             --panscan=1.0 \
             "$video" >> "$LOG_TARGET" 2>&1 &
 
-    printf '%s %s\n' "$!" "$geometry" > "$PID_DIR/$key.pid"
+    pid=$!
+    sleep 0.2
+    if kill -0 "$pid" 2>/dev/null; then
+        printf '%s %s\n' "$pid" "$geometry" > "$PID_DIR/$key.pid"
+        return 0
+    fi
+    log "xwinwrap died immediately for $output (see $LOG_TARGET)"
+    return 1
 }
 
 apply_xwinwrap() {
