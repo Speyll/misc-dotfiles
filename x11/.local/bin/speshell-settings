@@ -712,85 +712,90 @@ pick_wallpaper() {
 # order dwm-status renders it in.
 pick_bar() {
     local cur it sel new rev ordered right_picks prev_ordered cancelled args=()
-    cur=$(current_bar_items)
+    # Esc/back at the ordering step returns to the checklist (step 1), not
+    # all the way out; Esc at the checklist itself leaves the section.
+    while :; do
+        cur=$(current_bar_items)
+        args=()
 
-    # --- Step 1: choose the set -------------------------------------------
-    for it in $BAR_ITEM_NAMES; do
-        case " $cur " in
-            *" $it "*) args+=("$it" "$(bar_item_desc "$it")" ON) ;;
-            *)         args+=("$it" "$(bar_item_desc "$it")" OFF) ;;
-        esac
-    done
-    sel=$(ui "Status bar" --checklist \
-        "Choose what the bar shows. Select nothing for no status text." \
-        20 78 10 "${args[@]}") || return 0
-    sel=${sel//\"/}
+        # --- Step 1: choose the set -------------------------------------------
+        for it in $BAR_ITEM_NAMES; do
+            case " $cur " in
+                *" $it "*) args+=("$it" "$(bar_item_desc "$it")" ON) ;;
+                *)         args+=("$it" "$(bar_item_desc "$it")" OFF) ;;
+            esac
+        done
+        sel=$(ui "Status bar" --checklist \
+            "Choose what the bar shows. Select nothing for no status text." \
+            20 78 10 "${args[@]}") || return 0
+        sel=${sel//\"/}
 
-    new=
-    for it in $BAR_ITEM_NAMES; do
-        case " $sel " in *" $it "*) new="${new:+$new }$it" ;; esac
-    done
+        new=
+        for it in $BAR_ITEM_NAMES; do
+            case " $sel " in *" $it "*) new="${new:+$new }$it" ;; esac
+        done
 
-    if [ -z "$new" ]; then
-        # One rewrite for both keys so the pair can never diverge.
-        write_key BAR_STATUS off BAR_ITEMS "" ||
+        if [ -z "$new" ]; then
+            # One rewrite for both keys so the pair can never diverge.
+            write_key BAR_STATUS off BAR_ITEMS "" ||
+                { errbox "Could not write $CONF."; return 1; }
+            apply_bar
+            return 0
+        fi
+
+        # Default order: previously shown items keep their relative order, then
+        # newly added ones in canonical order.
+        prev_ordered=
+        for it in $cur; do
+            case " $new " in *" $it "*) prev_ordered="${prev_ordered:+$prev_ordered }$it" ;; esac
+        done
+        for it in $new; do
+            case " $prev_ordered " in *" $it "*) ;; *) prev_ordered="${prev_ordered:+$prev_ordered }$it" ;; esac
+        done
+
+        # --- Step 2: order, rightmost first (skipped for a single item) -------
+        ordered=$prev_ordered
+        if [ "$(items_count "$new")" -gt 1 ]; then
+            right_picks=
+            cancelled=0
+            while :; do
+                args=("__done__" "Done — keep the rest in their current relative order")
+                for it in $prev_ordered; do
+                    case " $right_picks " in *" $it "*) continue ;; esac
+                    args+=("$it" "$(bar_item_desc "$it")")
+                done
+                [ "${#args[@]}" -gt 2 ] || break
+                sel=$(ui "Bar order" --notags --menu \
+                    "Tap items from RIGHT to LEFT, in the order they should appear on the bar (first tap = far right).\nChosen so far (right to left): ${right_picks:-none}" \
+                    18 78 10 "${args[@]}") || { cancelled=1; break; }
+                [ -n "$sel" ] || { cancelled=1; break; }
+                [ "$sel" = "__done__" ] && break
+                right_picks="${right_picks:+$right_picks }$sel"
+            done
+        # Cancelling the ordering step goes back to the checklist above.
+            [ "$cancelled" -eq 0 ] || continue
+            # Unpicked items keep their relative order at the left end; the
+            # picked ones follow in reverse pick order.
+            ordered=
+            for it in $prev_ordered; do
+                case " $right_picks " in *" $it "*) ;; *) ordered="${ordered:+$ordered }$it" ;; esac
+            done
+            rev=
+            for it in $right_picks; do rev="$it${rev:+ $rev}"; done
+            for it in $rev; do ordered="${ordered:+$ordered }$it"; done
+        fi
+
+        # One rewrite for both keys so the pair can never diverge. The values are
+        # built from the allowlisted item names above; valid_value is a final
+        # guard before anything is written and re-sourced.
+        valid_value "$ordered" || { errbox "Could not store the bar items in $CONF."; return 1; }
+        write_key BAR_STATUS full BAR_ITEMS "$ordered" ||
             { errbox "Could not write $CONF."; return 1; }
+        # Apply unconditionally: asking "restart now?" meant a "No" left the old
+        # bar running while the menu already showed the new selection.
         apply_bar
         return 0
-    fi
-
-    # Default order: previously shown items keep their relative order, then
-    # newly added ones in canonical order.
-    prev_ordered=
-    for it in $cur; do
-        case " $new " in *" $it "*) prev_ordered="${prev_ordered:+$prev_ordered }$it" ;; esac
     done
-    for it in $new; do
-        case " $prev_ordered " in *" $it "*) ;; *) prev_ordered="${prev_ordered:+$prev_ordered }$it" ;; esac
-    done
-
-    # --- Step 2: order, rightmost first (skipped for a single item) -------
-    ordered=$prev_ordered
-    if [ "$(items_count "$new")" -gt 1 ]; then
-        right_picks=
-        cancelled=0
-        while :; do
-            args=("__done__" "Done — keep the rest in their current relative order")
-            for it in $prev_ordered; do
-                case " $right_picks " in *" $it "*) continue ;; esac
-                args+=("$it" "$(bar_item_desc "$it")")
-            done
-            [ "${#args[@]}" -gt 2 ] || break
-            sel=$(ui "Bar order" --notags --menu \
-                "Tap items from RIGHT to LEFT, in the order they should appear on the bar (first tap = far right).\nChosen so far (right to left): ${right_picks:-none}" \
-                18 78 10 "${args[@]}") || { cancelled=1; break; }
-            [ -n "$sel" ] || { cancelled=1; break; }
-            [ "$sel" = "__done__" ] && break
-            right_picks="${right_picks:+$right_picks }$sel"
-        done
-        # Cancelling the ordering step cancels the whole change, as in step 1.
-        [ "$cancelled" -eq 0 ] || return 0
-        # Unpicked items keep their relative order at the left end; the
-        # picked ones follow in reverse pick order.
-        ordered=
-        for it in $prev_ordered; do
-            case " $right_picks " in *" $it "*) ;; *) ordered="${ordered:+$ordered }$it" ;; esac
-        done
-        rev=
-        for it in $right_picks; do rev="$it${rev:+ $rev}"; done
-        for it in $rev; do ordered="${ordered:+$ordered }$it"; done
-    fi
-
-    # One rewrite for both keys so the pair can never diverge. The values are
-    # built from the allowlisted item names above; valid_value is a final
-    # guard before anything is written and re-sourced.
-    valid_value "$ordered" || { errbox "Could not store the bar items in $CONF."; return 1; }
-    write_key BAR_STATUS full BAR_ITEMS "$ordered" ||
-        { errbox "Could not write $CONF."; return 1; }
-    # Apply unconditionally: asking "restart now?" meant a "No" left the old
-    # bar running while the menu already showed the new selection.
-    apply_bar
-    return 0
 }
 
 pick_cursor() {
@@ -895,18 +900,18 @@ $( [ "$NIGHT_LIGHT" = true ] && echo "temperature ${NIGHT_LIGHT_TEMP} K" || echo
                     "4000" "4000 K — default$(cur "$NIGHT_LIGHT_TEMP" 4000)" \
                     "4500" "4500 K — mild$(cur "$NIGHT_LIGHT_TEMP" 4500)" \
                     "5000" "5000 K — very mild$(cur "$NIGHT_LIGHT_TEMP" 5000)" \
-                    "custom" "Custom temperature…") || return 0
+                    "custom" "Custom temperature…") || continue
                 if [ "$temp" = custom ]; then
-                    temp=$(ui "Colour temperature" --inputbox "Temperature in kelvin (e.g. 4000):" 9 56 "$NIGHT_LIGHT_TEMP") || return 0
+                    temp=$(ui "Colour temperature" --inputbox "Temperature in kelvin (e.g. 4000):" 9 56 "$NIGHT_LIGHT_TEMP") || continue
                 fi
                 update NIGHT_LIGHT_TEMP "$temp" && apply_night_light
                 ;;
             lat)
-                lat=$(ui "Night light location" --inputbox "Latitude (for example 36.7):" 9 60 "$NIGHT_LIGHT_LAT") || return 0
+                lat=$(ui "Night light location" --inputbox "Latitude (for example 36.7):" 9 60 "$NIGHT_LIGHT_LAT") || continue
                 update NIGHT_LIGHT_LAT "$lat" && apply_night_light
                 ;;
             lon)
-                lon=$(ui "Night light location" --inputbox "Longitude (for example 3.08):" 9 60 "$NIGHT_LIGHT_LON") || return 0
+                lon=$(ui "Night light location" --inputbox "Longitude (for example 3.08):" 9 60 "$NIGHT_LIGHT_LON") || continue
                 update NIGHT_LIGHT_LON "$lon" && apply_night_light
                 ;;
             *) return 0 ;;

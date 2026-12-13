@@ -58,7 +58,9 @@ speshell-settings
 
 to change the wallpaper (mode, video fallback and folder in one section),
 status bar, cursor, keyboard, audio, night light, network and Bluetooth. It opens in `$TERMINAL` (or `st`) when
-started without a terminal — from dmenu, a keybind or the desktop entry. The
+started without a terminal — from dmenu, a keybind or the desktop entry.
+Navigation is by keyboard (this whiptail build has no mouse support); Esc
+goes back one menu and quits at the overview. The
 wallpaper mode tokens still carry their historical names
 (`swaybg-random-online`, `mpvpaper-online`, ...) so the same file keeps
 working on the Wayland machine; on X11 they select the hsetroot/xwinwrap
