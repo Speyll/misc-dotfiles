@@ -61,17 +61,16 @@ wallpaper mode tokens still carry their historical names
 working on the Wayland machine; on X11 they select the hsetroot/xwinwrap
 backends.
 
-The dwm bar has three modes, stored as `BAR_STATUS`:
-
-- `full` — the segments enabled in `BAR_ITEMS`
-- `minimal` — clock only
-- `off` — no status text
-
-`full` defaults to `date clock volume battery network`; `load`, `disk`,
-`uptime` and `kernel` are available as extras from *Settings → Bar items*.
-Date and clock have their own glyphs, and battery/network adapt their icon
-(charging, wifi/ethernet/off). Segments that do not apply are skipped, so a
-desktop without a battery simply shows nothing for it.
+*Status bar* in the settings UI picks the bar's segments: tick the ones you
+want, then tap them right-to-left to set their order (first tap = far right
+of the bar). Selecting nothing turns the bar off. The choice is stored as
+`BAR_ITEMS` (display order, left to right) plus `BAR_STATUS=off` when empty;
+it defaults to `date clock volume battery network`, with `load`, `disk`,
+`uptime` and `kernel` as extras. A hand-edited legacy `BAR_STATUS=minimal`
+still means clock only. Date and clock have their own glyphs, and
+battery/network adapt their icon (charging, wifi/ethernet/off). Segments
+that do not apply are skipped, so a desktop without a battery simply shows
+nothing for it.
 
 Cost per two-second tick: one `date`, one volume query when enabled, and
 `/proc`/`/sys` reads for the rest; `df` runs once a minute. Glyphs come from

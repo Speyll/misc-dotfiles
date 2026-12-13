@@ -10,9 +10,8 @@ sigusr1 = reload
 sigusr2 = next_file
 app_id = swayimg
 
-# Start flavours
 [viewer]
-window = 282828
+window = 222329
 transparency = grid
 scale = optimal
 antialiasing = mks13
@@ -32,11 +31,11 @@ size = 200
 cache = 100
 fill = yes
 antialiasing = none
-window = 282828
-background = 282828
-select = ebdbb2
-border = 8ec07c
-shadow = 665c54
+window = 222329
+background = 222329
+select = e8e8ee
+border = bba8e3
+shadow = 393a45
 
 [list]
 order = alpha
@@ -46,9 +45,8 @@ all = yes
 [font]
 name = monospace
 size = 14
-color = ebdbb2
-shadow = 665c54
-# End flavours
+color = e8e8ee
+shadow = 393a45
 
 [info]
 show = no

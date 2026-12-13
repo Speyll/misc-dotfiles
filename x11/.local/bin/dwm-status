@@ -7,63 +7,154 @@
 # processes. Values come from the shared ~/.config/session.env.
 
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/session.env"
+# Ignore values inherited from the launcher's environment; the file (or the
+# defaults below) is the only source of truth.
+unset BAR_STATUS BAR_ITEMS
 [ -f "$CONFIG" ] && . "$CONFIG"
 
 BAR_STATUS=${BAR_STATUS:-full}
-[ "$BAR_STATUS" = off ] && exit 0
-command -v xsetroot >/dev/null 2>&1 || exit 0
 
-# What the "full" bar contains; the settings UI edits this list.
-BAR_ITEMS=${BAR_ITEMS:-date clock volume battery network}
+# Effective segment list, stored left-to-right as shown on the bar. The
+# settings UI stores BAR_STATUS=off with an empty list for "no bar"; the
+# single-dash default below keeps an explicit empty list empty instead of
+# resurrecting the defaults. Legacy "minimal" simply means clock only.
+# Unknown segments (hand-edited files) are dropped; `set -f` stops a value
+# like "*" from glob-expanding here.
+case $BAR_STATUS in
+    minimal) BAR_ITEMS="clock" ;;
+    *) BAR_ITEMS=${BAR_ITEMS-'date clock volume battery network'} ;;
+esac
+set -f
+_items=
+for _it in $BAR_ITEMS; do
+    case " date clock volume battery network load disk uptime kernel " in
+        *" $_it "*)
+            case " $_items " in
+                *" $_it "*) ;;
+                *) _items="${_items:+$_items }$_it" ;;
+            esac
+            ;;
+    esac
+done
+set +f
+BAR_ITEMS=$_items
+unset _items _it
 
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}"
 PIDFILE="$CACHE/dwm-status.pid"
 mkdir -p "$CACHE" 2>/dev/null
+HAVE_PIDFILE=0
+[ -d "$CACHE" ] && [ -w "$CACHE" ] && HAVE_PIDFILE=1
 
-# One writer only. A second loop alternating xsetroot -name is exactly what
-# makes the bar flicker, so refuse to run alongside another instance.
-HAVE_LOCK=0
-if command -v flock >/dev/null 2>&1; then
-    exec 9>"$CACHE/dwm-status.lock" 2>/dev/null
-    if flock -n 9 2>/dev/null; then
-        HAVE_LOCK=1
-    else
-        exit 0
-    fi
-fi
-
-# Loops left over from an earlier session do not hold the lock above (they
-# predate it) but keep writing the bar until they notice X is gone. Stop them
-# before taking over. `pkill` would also match this very script (it is run by
-# sh), so skip our own pid explicitly.
-if command -v pgrep >/dev/null 2>&1; then
-    for stale in $(pgrep -f '^(/[^ ]*/)?(sh|dash|bash) [^ ]*/dwm-status$' 2>/dev/null); do
-        [ "$stale" = "$$" ] && continue
-        kill -TERM "$stale" 2>/dev/null
-    done
-fi
-
-# Without flock, fall back to the pidfile as the single-instance guard.
-if [ "$HAVE_LOCK" -eq 0 ] && [ -r "$PIDFILE" ]; then
-    existing=$(cat "$PIDFILE" 2>/dev/null)
-    case $existing in
-        ''|*[!0-9]*) ;;
-        *)
-            if [ "$existing" != "$$" ] && kill -0 "$existing" 2>/dev/null; then
-                exit 0
-            fi
-            ;;
-    esac
-fi
-
-printf '%s\n' "$$" > "$PIDFILE" 2>/dev/null
+SLPID=
 cleanup() {
-    # Only remove the pidfile if it is still ours; a restarted instance may
-    # have written its own pid in the meantime.
-    [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] && rm -f "$PIDFILE"
+    [ -n "$SLPID" ] && kill "$SLPID" 2>/dev/null
+    # Only remove the pidfile if it is still ours. The re-read after a tiny
+    # delay narrows (cannot fully close) the check-then-delete race with a
+    # successor that writes its pid in between.
+    if [ "$HAVE_PIDFILE" -eq 1 ] && [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ]; then
+        sleep 0.05
+        [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] && rm -f "$PIDFILE"
+    fi
 }
 trap cleanup 0
 trap 'exit 0' 1 2 15
+
+# --- Single instance -------------------------------------------------------
+# One writer only: a second loop alternating xsetroot -name is exactly what
+# makes the bar flicker. The pidfile is claimed with noclobber (atomic
+# create-or-fail), then any other dwm-status loops are stopped — verified,
+# polled, escalated to KILL. No flock: a lock fd opened with `exec 9>` is
+# inherited by every child this script forks, including the background
+# sleep; when the old loop was killed for a restart, the shell died at once
+# but its orphaned sleep kept holding the lock, so the new loop exited
+# silently and the bar froze on the old text.
+pid_is_self() {
+    # True if $1's command line runs a dwm-status script (a field whose
+    # basename is dwm-status).
+    [ -r "/proc/$1/cmdline" ] || return 1
+    _cmd=$(tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null)
+    for _f in $_cmd; do
+        [ "${_f##*/}" = "dwm-status" ] && return 0
+    done
+    return 1
+}
+
+owner_is_live_self() {
+    [ "$HAVE_PIDFILE" -eq 1 ] || return 1
+    _owner=
+    read -r _owner < "$PIDFILE" 2>/dev/null || return 1
+    case $_owner in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$_owner" != "$$" ] && kill -0 "$_owner" 2>/dev/null && pid_is_self "$_owner"
+}
+
+claim_pidfile() {
+    [ "$HAVE_PIDFILE" -eq 1 ] || return 1
+    ( set -C; printf '%s\n' "$$" > "$PIDFILE" ) 2>/dev/null
+}
+
+stop_others() {
+    # Stop any other dwm-status loops (leftovers that missed the pidfile,
+    # e.g. from an earlier session). The pattern can also match this
+    # script's own subshells (command substitutions share the command
+    # line), hence the pid_is_self re-verification before every signal.
+    # Ourselves excluded by pid. Verified TERM, brief poll, then KILL.
+    command -v pgrep >/dev/null 2>&1 || return 0
+    _stales=
+    for _p in $(pgrep -f '^(/[^ ]*/)?(sh|dash|bash) [^ ]*/dwm-status$' 2>/dev/null); do
+        [ "$_p" = "$$" ] && continue
+        pid_is_self "$_p" && _stales="$_stales $_p"
+    done
+    [ -n "$_stales" ] || return 0
+    for _p in $_stales; do kill -TERM "$_p" 2>/dev/null; done
+    _i=0
+    while [ "$_i" -lt 40 ]; do
+        _alive=
+        for _p in $_stales; do
+            kill -0 "$_p" 2>/dev/null && pid_is_self "$_p" && _alive=1
+        done
+        [ -z "$_alive" ] && break
+        sleep 0.05
+        _i=$((_i + 1))
+    done
+    for _p in $_stales; do
+        kill -0 "$_p" 2>/dev/null && pid_is_self "$_p" && kill -KILL "$_p" 2>/dev/null
+    done
+}
+
+# "No bar" is handled before the claim: a relaunch with BAR_STATUS=off must
+# stop a running loop (pidfile owner, verified, plus the pattern sweep)
+# instead of exiting at the duplicate guard and leaving it writing the old
+# text forever.
+if [ "$BAR_STATUS" = off ] || [ -z "$BAR_ITEMS" ]; then
+    _owner=
+    read -r _owner < "$PIDFILE" 2>/dev/null
+    case $_owner in
+        ''|*[!0-9]*) ;;
+        *) [ "$_owner" != "$$" ] && pid_is_self "$_owner" && kill -TERM "$_owner" 2>/dev/null ;;
+    esac
+    stop_others
+    command -v xsetroot >/dev/null 2>&1 && xsetroot -name " " 2>/dev/null
+    exit 0
+fi
+
+if [ "$HAVE_PIDFILE" -eq 1 ] && ! claim_pidfile; then
+    # A live incumbent owns the bar; a duplicate start must not fight it.
+    owner_is_live_self && exit 0
+    # Stale entry (dead or recycled pid): remove only if unchanged, retry.
+    _cur=$(cat "$PIDFILE" 2>/dev/null)
+    [ "$(cat "$PIDFILE" 2>/dev/null)" = "$_cur" ] && rm -f "$PIDFILE"
+    # If the claim still fails, run without a pidfile rather than not at
+    # all: an unverified bar beats a frozen one.
+    claim_pidfile || HAVE_PIDFILE=0
+fi
+
+stop_others
+
+command -v xsetroot >/dev/null 2>&1 || exit 0
+command -v sleep >/dev/null 2>&1 || exit 0
 
 # Nerd Font glyphs (Symbols Nerd Font), written as bytes so no locale or
 # $'\u' bashism is involved.
@@ -85,8 +176,14 @@ ICON_DISK=$(printf '\357\202\240')      # U+F0A0 hdd
 ICON_UP=$(printf '\357\211\222')        # U+F252 hourglass
 ICON_KERNEL=$(printf '\357\205\274')    # U+F17C linux
 
+TMO=
+if command -v timeout >/dev/null 2>&1; then
+    # -k/--kill-after so a child ignoring TERM still ends.
+    if timeout -k 1 1 true 2>/dev/null; then TMO="timeout -k 1 1"; else TMO="timeout 1"; fi
+fi
 _t() {
-    if command -v timeout >/dev/null 2>&1; then timeout 1 "$@"; else "$@"; fi
+    # shellcheck disable=SC2086
+    if [ -n "$TMO" ]; then $TMO "$@"; else "$@"; fi
 }
 
 text=
@@ -104,25 +201,33 @@ append() {
 }
 
 get_volume() {
+    # Try each backend until one produces output; a present-but-broken tool
+    # (e.g. no audio server) must not mask the fallbacks.
+    _vol=
     if command -v pamixer >/dev/null 2>&1; then
-        pamixer --get-volume-human 2>/dev/null
-        return
+        _vol=$(_t pamixer --get-volume-human 2>/dev/null)
+        if [ -n "$_vol" ]; then printf '%s\n' "$_vol"; return; fi
     fi
     if command -v wpctl >/dev/null 2>&1; then
-        raw=$(_t wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null) || return
-        case $raw in *MUTED*) echo muted; return ;; esac
-        set -- $raw
-        [ -n "${2:-}" ] || return
-        awk -v v="$2" 'BEGIN { printf "%d%%\n", v * 100 }'
-        return
+        _raw=$(_t wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null) || _raw=
+        case $_raw in
+            *MUTED*) printf '%s\n' muted; return ;;
+        esac
+        # Function-local positional parameters; callers pass none.
+        set -- $_raw
+        if [ -n "${_raw:-}" ] && [ -n "${2:-}" ]; then
+            awk -v v="$2" 'BEGIN { printf "%d%%\n", v * 100 + 0.5 }'
+            return
+        fi
     fi
     if command -v amixer >/dev/null 2>&1; then
         _t amixer get Master 2>/dev/null | awk '
+            /\[off\]/ { off = 1 }
             /\[[0-9]+%\]/ {
                 if (match($0, /\[[0-9]+%\]/))
-                    printf "%s\n", substr($0, RSTART + 1, RLENGTH - 2)
-                exit
-            }'
+                    pct = substr($0, RSTART + 1, RLENGTH - 2)
+            }
+            END { if (off) print "muted"; else if (pct != "") print pct }'
     fi
 }
 
@@ -130,6 +235,9 @@ add_battery() {
     for dev in /sys/class/power_supply/BAT*; do
         [ -r "$dev/capacity" ] || continue
         read -r cap < "$dev/capacity" 2>/dev/null || continue
+        case $cap in
+            ''|*[!0-9]*) continue ;;
+        esac
         state=
         [ -r "$dev/status" ] && read -r state < "$dev/status" 2>/dev/null
         case $cap in
@@ -151,8 +259,9 @@ add_network() {
     for dev in /sys/class/net/*; do
         [ -e "$dev" ] || continue
         case ${dev##*/} in lo) continue ;; esac
-        seen=1
+        [ -d "$dev/bridge" ] && continue
         read -r state < "$dev/operstate" 2>/dev/null || continue
+        seen=1
         [ "$state" = up ] || continue
         case ${dev##*/} in
             wlan*|wlp*|wlx*|wifi*) icon=$ICON_WIFI ;;
@@ -170,9 +279,10 @@ add_load() {
 }
 
 add_disk() {
-    # df is the only helper here and only runs once a minute.
-    if [ -z "$disk_value" ] || [ "$tick" -ge "$disk_next" ]; then
-        disk_value=$(df -Pk "$HOME" 2>/dev/null |
+    # df is the only helper here and only runs once a minute (30 ticks),
+    # even if it fails — the previous version re-ran it every tick then.
+    if [ "$tick" -ge "$disk_next" ]; then
+        disk_value=$(_t df -Pk "$HOME" 2>/dev/null |
             awk 'NR == 2 { printf "%dG", $4 / 1048576 }')
         disk_next=$((tick + 30))
     fi
@@ -201,45 +311,66 @@ kernel=
 tick=0
 disk_value=
 disk_next=0
+fails=0
 while :; do
-    now=$(date '+%a %d %b|%H:%M')
+    # Yield to a successor that claimed the pidfile (e.g. a loop the purge
+    # pattern missed); reclaim the entry if its owner is gone. `read` is a
+    # builtin, so this costs no process per tick.
+    if [ "$HAVE_PIDFILE" -eq 1 ]; then
+        _owner=
+        read -r _owner < "$PIDFILE" 2>/dev/null
+        if [ "$_owner" != "$$" ]; then
+            if [ -n "$_owner" ] && kill -0 "$_owner" 2>/dev/null && pid_is_self "$_owner"; then
+                exit 0
+            fi
+            printf '%s\n' "$$" > "$PIDFILE" 2>/dev/null
+        fi
+    fi
+    case " $BAR_ITEMS " in
+        *" date "*|*" clock "*) now=$(date '+%a %d %b|%H:%M') ;;
+        *) now="|" ;;
+    esac
     date_txt=${now%%|*}
     clock_txt=${now#*|}
     text=
-    if [ "$BAR_STATUS" = minimal ]; then
-        append "$ICON_CLOCK" "$clock_txt"
+    for item in $BAR_ITEMS; do
+        case $item in
+            date)
+                append "$ICON_DATE" "$date_txt"
+                ;;
+            clock)
+                append "$ICON_CLOCK" "$clock_txt"
+                ;;
+            volume)
+                vol=$(get_volume)
+                case $vol in
+                    '')      ;;
+                    *muted*) append "$ICON_MUTE" "muted" ;;
+                    *)       append "$ICON_VOL" "$vol" ;;
+                esac
+                ;;
+            battery) add_battery ;;
+            network) add_network ;;
+            load)    add_load ;;
+            disk)    add_disk ;;
+            uptime)  add_uptime ;;
+            kernel)  [ -n "$kernel" ] && append "$ICON_KERNEL" "$kernel" ;;
+        esac
+    done
+    # The per-tick xsetroot doubles as an X-liveness probe: tolerate a
+    # transient failure (DISPLAY not ready yet), but give up after a few so
+    # logout does not leave an orphan writing to the next session's bar.
+    if xsetroot -name "  $text  "; then
+        fails=0
     else
-        for item in $BAR_ITEMS; do
-            case $item in
-                date)
-                    append "$ICON_DATE" "$date_txt"
-                    ;;
-                clock)
-                    append "$ICON_CLOCK" "$clock_txt"
-                    ;;
-                volume)
-                    vol=$(get_volume)
-                    case $vol in
-                        '')      ;;
-                        *muted*) append "$ICON_MUTE" "muted" ;;
-                        *)       append "$ICON_VOL" "$vol" ;;
-                    esac
-                    ;;
-                battery) add_battery ;;
-                network) add_network ;;
-                load)    add_load ;;
-                disk)    add_disk ;;
-                uptime)  add_uptime ;;
-                kernel)  [ -n "$kernel" ] && append "$ICON_KERNEL" "$kernel" ;;
-            esac
-        done
+        fails=$((fails + 1))
+        [ "$fails" -ge 3 ] && exit 0
     fi
-    # If the display is gone (logout), stop instead of lingering as an orphan
-    # that would keep writing to the next session's bar.
-    xsetroot -name "  $text  " || exit 0
     tick=$((tick + 1))
     # Background + wait so a TERM interrupts the sleep and the trap runs at
     # once instead of up to two seconds later.
     sleep 2 &
-    wait $!
+    SLPID=$!
+    wait "$SLPID"
+    SLPID=
 done

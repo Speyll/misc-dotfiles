@@ -19,6 +19,19 @@ export XCURSOR_THEME="$CURSOR"
 export XCURSOR_SIZE="$CURSOR_SIZE"
 export XDG_SESSION_TYPE=x11
 export XDG_CURRENT_DESKTOP=dwm
+
+# Canonical XDG dirs + PATH for every child (dwm, dmenu-launched apps, the
+# settings UI from a keybind): ~/.profile only runs in login shells, and
+# children of a DM/tmux-launched session would otherwise disagree with
+# login-shell values — e.g. looking for session files in another cache dir.
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+export XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+case ":${PATH:-}:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) PATH="$HOME/.local/bin${PATH:+:$PATH}"; export PATH ;;
+esac
 export QT_QPA_PLATFORMTHEME=qt6ct
 export GTK_USE_PORTAL=1
 export NO_AT_BRIDGE=1

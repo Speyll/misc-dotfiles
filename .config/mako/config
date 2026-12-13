@@ -21,26 +21,26 @@ border-size=0
 border-radius=8
 
 ## Colors
-background-color=#282828BF
-text-color=#ebdbb2
-border-color=#427b58
-progress-color=over #fabd2f
+background-color=#222329BF
+text-color=#e8e8ee
+border-color=#bba8e3
+progress-color=over #e3c77f
 
 ## Icons
 icons=1
 icon-location=left
 max-icon-size=64
-icon-path=/usr/share/icons/breeze
+icon-path=/usr/share/icons/Adwaita
 
 # Modes
 [grouped]
 format=<b>%s</b> (%g)
-background-color=#282828BF
-text-color=#ebdbb2
+background-color=#222329BF
+text-color=#e8e8ee
 
 [urgency=critical]
-border-color=#fabd2f
-text-color=#ebdbb2
+border-color=#e39aaa
+text-color=#e8e8ee
 
 [mode=do-not-disturb]
 invisible=1

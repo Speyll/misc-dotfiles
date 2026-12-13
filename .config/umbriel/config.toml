@@ -1,0 +1,361 @@
+# Umbriel configuration — scrolling-first desktop with Noctalia v5 as the shell.
+#
+# Validate without starting a session:
+#   umbriel config validate
+#
+# Machine-specific monitor layout lives in outputs.toml.
+
+[include]
+files = ["outputs.toml"]
+
+[general]
+# Runs once after startup. `autostart` imports the session environment, starts
+# the keyring and a polkit agent, then launches autostart-services (foot server,
+# night light, idle daemon, audio) and autostart-wallpaper. Noctalia provides
+# the bar, launcher, notifications, clipboard and control center.
+autostart = ["autostart", "noctalia"]
+show_cheatsheet = false
+# Keep application dialogs as ordinary windows, as they were under niri.
+attach_modal_dialogs = false
+
+[layout]
+# Scrolling is the default working layout; Mod+U cycles the alternatives.
+mode = "scrolling"
+gap = 4
+extent_presets = [0.33333, 0.5, 0.66667]
+client_maximize = "column"
+
+[layout.scrolling]
+default_extent_fraction = 0.65
+center_focused = "never"
+center_underfull_strip = true
+
+[appearance]
+prefer_no_csd = true
+border_width = 0
+outer_border_width = 0
+corner_radius = 8
+
+[appearance.shadow]
+enabled = false
+
+# One pass at the old niri radius. Optimized blur reuses the cached wallpaper
+# blur instead of recomputing the background every frame.
+[appearance.blur]
+enabled = true
+optimized = true
+passes = 1
+radius = 3
+noise = 0.0
+brightness = 1.0
+contrast = 1.0
+saturation = 1.0
+
+[appearance.tab_bar]
+style = "indicator"
+position = "left"
+height = 8
+gap = 2
+tab_gap = 8
+corner_radius = 5
+hide_when_single = true
+
+[colors]
+insert_hint = "#88c9ce80"
+
+[colors.tab_bar]
+background = "#2b2c33ff"
+active = "#88c9ceff"
+active_unfocused = "#aeb0bdff"
+urgent = "#e39aaaff"
+
+[colors.overview]
+background_tint = "#222329ff"
+workspace_background = "#222329ff"
+
+[input.keyboard]
+layout = "us,fr"
+options = "grp:rctrl_rshift_toggle,numpad:mac,compose:ralt"
+
+[input.touchpad]
+tap = true
+accel_profile = "adaptive"
+sensitivity = 0.2
+scroll_method = "two_finger"
+
+[input.mouse]
+accel_profile = "flat"
+
+[input.tablet]
+map_to_output = "DP-2"
+
+[input.touch]
+map_to_output = "eDP-1"
+
+[input.cursor]
+theme = "Kaela-Kovalskia-v2"
+size = 24
+
+[input.drag_edge_scroll]
+enabled = true
+trigger_zone = 50
+
+[overview]
+zoom = 0.5
+background_blur = false
+workspace_wallpaper = false
+shortcuts = false
+
+[hot_corners.top_left]
+enabled = true
+delay_ms = 400
+action = "overview-open"
+
+# Short, restrained motion: fade window map/unmap, springs for geometry.
+[animation]
+duration_ms = 150
+curve = "easeout"
+
+[animation.windows_in]
+style = "fade"
+
+[animation.windows_out]
+style = "fade"
+
+[animation.windows_move]
+curve = "spring:1,800"
+
+[animation.windows_resize]
+curve = "spring:1,800"
+
+[animation.workspaces]
+curve = "spring:1,1000"
+
+[animation.overview]
+curve = "spring:1,800"
+workspace_curve = "spring:1,1000"
+
+# A named scratchpad replaces the implicit one. Toggling it while empty starts
+# a footclient; closing the last window hides it again for the next toggle.
+[[scratchpad]]
+name = "term"
+spawn_when_empty = "footclient"
+hide_when_empty = true
+
+# ---------------------------------------------------------------------------
+# Window rules
+
+[[window_rule]]
+match.app_id = ["^Alacritty$", "^foot$", "^footclient$"]
+default_scrolling_extent = 0.5
+blur = true
+
+[[window_rule]]
+match.app_id = ["^chatterino$", "^com.chatterino.chatterino$"]
+default_scrolling_extent = 0.298
+
+[[window_rule]]
+match.app_id = ["^pcmanfm-qt$", "^dolphin$", "^librewolf$", "^firefox$", "^helium$"]
+default_scrolling_extent = 1.0
+default_maximize = true
+
+[[window_rule]]
+match.app_id = "^pcmanfm-qt$"
+opacity = 0.97
+blur = true
+
+[[window_rule]]
+match.app_id = ["^firefox$", "^librewolf$"]
+match.title = "^Picture-in-Picture$"
+default_floating = true
+default_position = { x = 16, y = 16, anchor = "bottom_left" }
+
+# Niri OR'ed these selectors; Umbriel ANDs selectors inside one rule, so the
+# app-id and title alternatives are split into two rules.
+[[window_rule]]
+match.app_id = "^xdg-desktop-portal-.*"
+default_floating = true
+default_floating_size = { width = 0.65, height = 0.35 }
+
+[[window_rule]]
+match.title = ["[Dd][Ii][Aa][Ll][Oo][Gg]", "^Extension: ", "^File Properties"]
+default_floating = true
+default_floating_size = { width = 0.65, height = 0.35 }
+
+[[window_rule]]
+match.app_id = "^steam$"
+match.title = '^notificationtoasts_\d+_desktop$'
+default_position = { x = 10, y = 10, anchor = "bottom_right" }
+default_focused = false
+default_pinned = true
+
+# Noctalia's own settings window and the portal share picker float at a fixed,
+# predictable size.
+[[window_rule]]
+match.app_id = "^dev.noctalia.Noctalia$"
+default_floating = true
+default_floating_size_px = { width = 1020, height = 900 }
+blur_popups = false
+
+[[window_rule]]
+match.app_id = "^dev.noctalia.UmbrielSharePicker$"
+default_floating = true
+default_floating_size_px = { width = 800, height = 600 }
+
+# Noctalia publishes blur regions for its layer surfaces; layer blur is off by
+# default in Umbriel.
+[[layer_rule]]
+match.namespace = '^noctalia-(bar-[^"]+|notification|dock|panel|attached-panel|osd)$'
+blur = true
+blur_ignore_alpha = 0.6
+blur_optimized = false
+
+# ---------------------------------------------------------------------------
+# Keybinds
+#
+# Listing [keybinds] replaces Umbriel's built-in set, so every retained bind is
+# here. Chord names follow XKB keysyms.
+
+[keybinds]
+
+# Applications, shell and session
+"Mod+Return" = { action = "spawn footclient", repeat = false }
+"Mod+Alt+L" = { action = "spawn noctalia msg session lock", repeat = false }
+"F10" = { action = "spawn replay-save", repeat = false }
+"Mod+D" = { action = "spawn noctalia msg panel-toggle launcher", repeat = false }
+"Mod+M" = { action = "spawn noctalia msg panel-toggle launcher /emo", repeat = false }
+"Mod+Comma" = { action = "spawn noctalia msg panel-toggle clipboard", repeat = false }
+"Mod+S" = { action = "spawn noctalia msg panel-toggle control-center", repeat = false }
+"Mod+Space" = { action = "spawn ~/.local/bin/sysstatus", repeat = false }
+
+"Mod+Shift+Q" = { action = "window-close", repeat = false }
+"Mod+Tab" = { action = "overview-toggle", repeat = false }
+"Mod+Shift+Slash" = { action = "cheatsheet-toggle", repeat = false }
+"Mod+T" = { action = "column-toggle-tabbed", repeat = false }
+# Cycle the workspace layout; scrolling remains the configured default.
+"Mod+U" = { action = "workspace-set-layout toggle scrolling dwindle master stacking", repeat = false }
+"Mod+Shift+E" = { action = "session-quit skip-confirmation", repeat = false }
+"Ctrl+Alt+Delete" = { action = "session-quit", repeat = false }
+"Mod+Shift+P" = { action = "dpms-off", repeat = false }
+
+# Floating windows
+"Mod+V" = { action = "window-toggle-floating", repeat = false }
+"Mod+Shift+V" = { action = "window-focus-switch-floating", repeat = false }
+
+# Scratchpad
+"Mod+grave" = { action = "scratchpad-toggle term", repeat = false }
+"Mod+Shift+grave" = { action = "window-move-to-scratchpad term", repeat = false }
+
+# Window switcher (most-recently-used)
+"Alt+Tab" = { action = "spawn noctalia msg window-switcher hold", repeat = false }
+"Alt+Shift+Tab" = { action = "spawn noctalia msg window-switcher hold reverse", repeat = false }
+
+# Focus navigation
+"Mod+Left" = "window-focus-left"
+"Mod+Right" = "window-focus-right"
+"Mod+Down" = "window-focus-down"
+"Mod+Up" = "window-focus-up"
+"Mod+H" = "window-focus-left"
+"Mod+L" = "window-focus-right"
+"Mod+J" = "window-focus-down"
+"Mod+K" = "window-focus-up"
+"Mod+Home" = "column-focus-first"
+"Mod+End" = "column-focus-last"
+
+# Workspaces and monitors
+"Mod+1" = "workspace-switch 1"
+"Mod+2" = "workspace-switch 2"
+"Mod+3" = "workspace-switch 3"
+"Mod+4" = "workspace-switch 4"
+"Mod+5" = "workspace-switch 5"
+"Mod+6" = "workspace-switch 6"
+"Mod+7" = "workspace-switch 7"
+"Mod+8" = "workspace-switch 8"
+"Mod+9" = "workspace-switch 9"
+"Mod+Page_Down" = "workspace-next"
+"Mod+Page_Up" = "workspace-previous"
+
+"Mod+Ctrl+Left" = "output-focus-left"
+"Mod+Ctrl+Right" = "output-focus-right"
+"Mod+Ctrl+Down" = "output-focus-down"
+"Mod+Ctrl+Up" = "output-focus-up"
+"Mod+Ctrl+H" = "output-focus-left"
+"Mod+Ctrl+L" = "output-focus-right"
+
+# Move windows and columns
+"Mod+Shift+Left" = "column-move-left"
+"Mod+Shift+Right" = "column-move-right"
+"Mod+Shift+Down" = "window-move-down"
+"Mod+Shift+Up" = "window-move-up"
+"Mod+Shift+H" = "column-move-left"
+"Mod+Shift+L" = "column-move-right"
+"Mod+Shift+J" = "window-move-down"
+"Mod+Shift+K" = "window-move-up"
+"Mod+Ctrl+Home" = "column-move-to-first"
+"Mod+Ctrl+End" = "column-move-to-last"
+
+"Mod+Shift+1" = "column-move-to-workspace 1"
+"Mod+Shift+2" = "column-move-to-workspace 2"
+"Mod+Shift+3" = "column-move-to-workspace 3"
+"Mod+Shift+4" = "column-move-to-workspace 4"
+"Mod+Shift+5" = "column-move-to-workspace 5"
+"Mod+Shift+6" = "column-move-to-workspace 6"
+"Mod+Shift+7" = "column-move-to-workspace 7"
+"Mod+Shift+8" = "column-move-to-workspace 8"
+"Mod+Shift+9" = "column-move-to-workspace 9"
+"Mod+Shift+Page_Down" = "column-move-to-workspace-next"
+"Mod+Shift+Page_Up" = "column-move-to-workspace-previous"
+
+"Mod+Shift+Ctrl+Left" = "column-move-to-output-left"
+"Mod+Shift+Ctrl+Right" = "column-move-to-output-right"
+
+# Consume and expel. Umbriel has no standalone expel action, so the expel keys
+# use the consume-or-expel toggle, which splits a stacked window out.
+"Mod+Alt+Down" = "window-consume-from-right"
+"Mod+Alt+J" = "window-consume-from-right"
+"Mod+Alt+Up" = "window-consume-or-expel-right"
+"Mod+Alt+K" = "window-consume-or-expel-right"
+"Mod+Alt+Left" = "window-consume-or-expel-left"
+"Mod+Alt+H" = "window-consume-or-expel-left"
+"Mod+Alt+Right" = "window-consume-or-expel-right"
+"Mod+Alt+Period" = "window-consume-or-expel-right"
+
+# Sizing and layout
+"Mod+F" = { action = "window-toggle-maximize", repeat = false }
+"Mod+Shift+F" = { action = "window-toggle-fullscreen", repeat = false }
+"Mod+Ctrl+F" = { action = "window-set-primary-extent 1.0", repeat = false }
+"Mod+Alt+F" = { action = "window-toggle-maximize-to-edges", repeat = false }
+"Mod+R" = "window-cycle-primary-extent"
+"Mod+Shift+R" = "window-cycle-secondary-extent"
+"Mod+Ctrl+R" = { action = "window-set-secondary-extent 1.0", repeat = false }
+"Mod+C" = { action = "column-center", repeat = false }
+"Mod+Minus" = "window-modify-primary-extent -0.1"
+"Mod+Equal" = "window-modify-primary-extent +0.1"
+"Mod+Shift+Minus" = "window-modify-secondary-extent -0.1"
+"Mod+Shift+Equal" = "window-modify-secondary-extent +0.1"
+
+# Scroll navigation
+"Mod+WheelDown" = { action = "window-focus-right", cooldown_ms = 150 }
+"Mod+WheelUp" = { action = "window-focus-left", cooldown_ms = 150 }
+"Mod+Shift+WheelDown" = "column-move-right"
+"Mod+Shift+WheelUp" = "column-move-left"
+"Mod+Alt+WheelDown" = { action = "workspace-next", cooldown_ms = 150 }
+"Mod+Alt+WheelUp" = { action = "workspace-previous", cooldown_ms = 150 }
+
+# Media, volume and brightness, routed through Noctalia so its OSDs show.
+"XF86AudioRaiseVolume" = { action = "spawn noctalia msg volume-up", allow_when_locked = true }
+"XF86AudioLowerVolume" = { action = "spawn noctalia msg volume-down", allow_when_locked = true }
+"XF86AudioMute" = { action = "spawn noctalia msg volume-mute", allow_when_locked = true, repeat = false }
+"XF86AudioMicMute" = { action = "spawn noctalia msg mic-mute", allow_when_locked = true, repeat = false }
+"XF86MonBrightnessUp" = { action = "spawn noctalia msg brightness-up", allow_when_locked = true }
+"XF86MonBrightnessDown" = { action = "spawn noctalia msg brightness-down", allow_when_locked = true }
+"XF86AudioPlay" = { action = "spawn noctalia msg media toggle", allow_when_locked = true, repeat = false }
+"XF86AudioNext" = { action = "spawn noctalia msg media next", allow_when_locked = true }
+"XF86AudioPrev" = { action = "spawn noctalia msg media previous", allow_when_locked = true }
+
+# Screenshots. Noctalia freezes the screen before the region selection
+# (shell.screenshot.freeze_screen) and owns saving and the clipboard.
+"Print" = { action = "spawn noctalia msg screenshot-region --annotate", repeat = false }
+"Mod+Shift+S" = { action = "spawn noctalia msg screenshot-region", repeat = false }
+"Mod+Print" = { action = "spawn noctalia msg screenshot-fullscreen", repeat = false }
+"Alt+Print" = { action = "spawn noctalia msg screenshot-window", repeat = false }

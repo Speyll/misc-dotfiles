@@ -30,10 +30,18 @@ killall -q dunst redshift gammastep clipcatd openrgb lxqt-policykit-agent 2>/dev
 pkill -f '[x]winwrap' 2>/dev/null
 pkill -f '[m]pv -wid WID' 2>/dev/null
 # The old status loop survives a logout (its xsetroot just fails), so kill it
-# explicitly: two loops alternate the bar text and make it flicker.
+# explicitly: two loops alternate the bar text and make it flicker. Poll for
+# actual death instead of a fixed wait, then escalate.
 pkill -f '^(/[^ ]*/)?(sh|dash|bash) [^ ]*/dwm-status$' 2>/dev/null
 rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/dwm-status.pid"
-sleep 0.5
+if have pgrep; then
+    _i=0
+    while [ "$_i" -lt 40 ] && pgrep -f '^(/[^ ]*/)?(sh|dash|bash) [^ ]*/dwm-status$' >/dev/null 2>&1; do
+        sleep 0.05
+        _i=$((_i + 1))
+    done
+    pkill -KILL -f '^(/[^ ]*/)?(sh|dash|bash) [^ ]*/dwm-status$' 2>/dev/null
+fi
 
 # 2. Secret service.
 if have gnome-keyring-daemon; then

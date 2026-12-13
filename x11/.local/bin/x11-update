@@ -210,6 +210,9 @@ install_session_env() {
         fi
         mkdir -p "$HOME/.config" || die "could not create $HOME/.config"
         cp -p "$src" "$dest" || die "could not install $dest"
+        # Seed the X11-only bar defaults the main template does not carry.
+        grep -q '^BAR_STATUS=' "$dest" 2>/dev/null || printf '%s\n' 'BAR_STATUS="full"' >> "$dest"
+        grep -q '^BAR_ITEMS=' "$dest" 2>/dev/null || printf '%s\n' 'BAR_ITEMS="date clock volume battery network"' >> "$dest"
         say "Installed the default session.env."
         return 0
     fi
@@ -237,7 +240,21 @@ install_session_env() {
         }
     ' "$dest" "$src")
 
-    if [ -z "$missing" ]; then
+    # BAR_* are X11-only settings the main template does not carry; seed
+    # their defaults when they exist in neither the user's file nor the
+    # template, so pre-existing configs gain the keys to edit.
+    extra_status=
+    extra_items=
+    grep -q '^BAR_STATUS=' "$dest" 2>/dev/null || case $missing in
+        *BAR_STATUS=*) ;;
+        *) extra_status='BAR_STATUS="full"' ;;
+    esac
+    grep -q '^BAR_ITEMS=' "$dest" 2>/dev/null || case $missing in
+        *BAR_ITEMS=*) ;;
+        *) extra_items='BAR_ITEMS="date clock volume battery network"' ;;
+    esac
+
+    if [ -z "$missing" ] && [ -z "$extra_status" ] && [ -z "$extra_items" ]; then
         say "Kept the existing session.env."
         return 0
     fi
@@ -247,7 +264,9 @@ install_session_env() {
         die "could not back up $dest"
     {
         printf '\n# Added by x11-update from the main dotfiles defaults.\n'
-        printf '%s\n' "$missing"
+        if [ -n "$missing" ]; then printf '%s\n' "$missing"; fi
+        if [ -n "$extra_status" ]; then printf '%s\n' "$extra_status"; fi
+        if [ -n "$extra_items" ]; then printf '%s\n' "$extra_items"; fi
     } >> "$dest" || die "could not update $dest"
     say "Kept the existing session.env and added new default key(s)."
 }

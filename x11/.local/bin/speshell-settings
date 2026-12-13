@@ -27,12 +27,30 @@ BAR_ITEM_NAMES="date clock volume battery network load disk uptime kernel"
 # --- State -----------------------------------------------------------------
 
 load() {
+    local _k _clean= _it
+    local -a _arr=()
+    # Reset first: a key deleted from the file by hand must fall back to its
+    # default instead of keeping the value loaded earlier in this session.
+    for _k in $KEYS; do unset "$_k"; done
     [ -f "$CONF" ] && . "$CONF"
     WALLPAPER_MODE=${WALLPAPER_MODE:-swaybg-local}
     VIDEO_FALLBACK_PREFERENCE=${VIDEO_FALLBACK_PREFERENCE:-still}
     WALLPAPER_DIR=${WALLPAPER_DIR:-${XDG_PICTURES_DIR:-$HOME/Pictures}/walls}
     BAR_STATUS=${BAR_STATUS:-full}
-    BAR_ITEMS=${BAR_ITEMS:-date clock volume battery network}
+    # Single dash: an explicitly empty list means "no bar" and must stay empty
+    # instead of falling back to the defaults.
+    BAR_ITEMS=${BAR_ITEMS-'date clock volume battery network'}
+    # Drop unknown/duplicated segments from hand-edited files. `read -a`
+    # splits without glob-expanding a corrupted value such as "*".
+    read -ra _arr <<< "$BAR_ITEMS"
+    if [ "${#_arr[@]}" -gt 0 ]; then
+        for _it in "${_arr[@]}"; do
+            case " $BAR_ITEM_NAMES " in
+                *" $_it "*) case " $_clean " in *" $_it "*) ;; *) _clean="${_clean:+$_clean }$_it" ;; esac ;;
+            esac
+        done
+    fi
+    BAR_ITEMS=$_clean
     CURSOR=${CURSOR:-Adwaita}
     CURSOR_SIZE=${CURSOR_SIZE:-24}
     XKB_LAYOUT=${XKB_LAYOUT:-us}
@@ -51,18 +69,34 @@ valid_value() {
     return 0
 }
 
-# Replace one line in place, preserving comments and keys this UI does not own
-# (for example WAYBAR_STYLE, which the Wayland side still reads).
+# Replace lines in place, preserving comments and keys this UI does not own
+# (for example WAYBAR_STYLE, which the Wayland side still reads). Accepts one
+# or more KEY VALUE pairs and writes them in a single rewrite, so paired
+# settings (BAR_STATUS + BAR_ITEMS, XKB_LAYOUT + XKB_OPTIONS) land atomically
+# through the rename below instead of in two passes that can diverge.
 write_key() {
-    local key=$1 val=$2 tmp
+    local tmp sep pairs=
+    [ $# -ge 2 ] && [ $(( $# % 2 )) -eq 0 ] || return 1
     mkdir -p "${CONF%/*}" || return 1
     [ -f "$CONF" ] || printf '# Session settings. See `speshell-settings --help`.\n' > "$CONF"
     tmp=$(mktemp "${CONF}.XXXXXX") || return 1
-    if awk -v k="$key" -v v="$val" '
-        BEGIN { found = 0 }
-        $0 ~ "^[[:space:]]*" k "=" { print k "=\"" v "\""; found = 1; next }
+    sep=$(printf '\037')
+    pairs="$1$sep$2"; shift 2
+    while [ $# -ge 2 ]; do pairs+="$sep$1$sep$2"; shift 2; done
+    if awk -v pairs="$pairs" -v sep="$sep" '
+        BEGIN {
+            nk = 0
+            n = split(pairs, kv, sep)
+            for (i = 1; i + 1 <= n; i += 2) { val[kv[i]] = kv[i + 1]; keys[++nk] = kv[i] }
+        }
+        match($0, /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/) {
+            k = substr($0, RSTART, RLENGTH)
+            sub(/[[:space:]]*=$/, "", k)
+            gsub(/^[[:space:]]+/, "", k)
+            if (k in val) { print k "=\"" val[k] "\""; found[k] = 1; next }
+        }
         { print }
-        END { if (!found) print k "=\"" v "\"" }
+        END { for (i = 1; i <= nk; i++) if (!(keys[i] in found)) print keys[i] "=\"" val[keys[i]] "\"" }
     ' "$CONF" > "$tmp"; then
         mv -f "$tmp" "$CONF" || { rm -f "$tmp"; return 1; }
         chmod 644 "$CONF" 2>/dev/null
@@ -162,35 +196,130 @@ status_pidfile() {
     printf '%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}/dwm-status.pid"
 }
 
-stop_bar() {
-    local pidfile pid i
-    pidfile=$(status_pidfile)
-    [ -r "$pidfile" ] || return 0
-    pid=$(cat "$pidfile" 2>/dev/null)
-    case $pid in
-        ''|*[!0-9]*) rm -f "$pidfile"; return 0 ;;
-    esac
-    kill -TERM "$pid" 2>/dev/null
-    # Wait for the old loop to actually die before starting another one: two
-    # loops writing xsetroot -name make the bar flicker between two strings.
+bar_pid_ok() {
+    # True if $1's command line runs a dwm-status script (a field whose
+    # basename is dwm-status). The pidfile can outlive its process and the
+    # pid be recycled, so never signal a pid that cannot be verified. A
+    # zombie has an empty cmdline and correctly fails this check.
+    local pid=$1 cmd f
+    [ -r "/proc/$pid/cmdline" ] || return 0
+    cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
+    for f in $cmd; do
+        [ "${f##*/}" = "dwm-status" ] && return 0
+    done
+    return 1
+}
+
+rm_pidfile_if() {
+    # Remove the pidfile only if it still contains $2. Check-then-delete is
+    # not atomic, but it keeps a successor instance's entry in the common
+    # case (the mirror of dwm-status's own cleanup).
+    [ "$(cat "$1" 2>/dev/null)" = "$2" ] && rm -f "$1"
+    return 0
+}
+
+bar_loops_alive() {
+    command -v pgrep >/dev/null 2>&1 || return 1
+    local p
+    for p in $(pgrep -f '^(/[^ ]*/)?(sh|dash|bash) [^ ]*/dwm-status$' 2>/dev/null); do
+        bar_pid_ok "$p" && return 0
+    done
+    return 1
+}
+
+stop_bar_by_pattern() {
+    # Fallback when the pidfile is missing or unusable: stop loops by the
+    # anchored pattern, verified per pid, then poll briefly for them to die.
+    command -v pgrep >/dev/null 2>&1 || return 0
+    local p i
+    for p in $(pgrep -f '^(/[^ ]*/)?(sh|dash|bash) [^ ]*/dwm-status$' 2>/dev/null); do
+        bar_pid_ok "$p" && kill -TERM "$p" 2>/dev/null
+    done
     i=0
-    while [ "$i" -lt 40 ] && kill -0 "$pid" 2>/dev/null; do
+    while [ "$i" -lt 40 ] && bar_loops_alive; do
         sleep 0.05
         i=$((i + 1))
     done
-    kill -KILL "$pid" 2>/dev/null
-    rm -f "$pidfile"
+    return 0
+}
+
+stop_bar() {
+    local pidfile pid i state _s1 _s2 _s3
+    pidfile=$(status_pidfile)
+    if [ ! -r "$pidfile" ]; then
+        stop_bar_by_pattern
+        return 0
+    fi
+    pid=$(cat "$pidfile" 2>/dev/null)
+    case $pid in
+        ''|*[!0-9]*)
+            rm_pidfile_if "$pidfile" "$pid"
+            stop_bar_by_pattern
+            return 0
+            ;;
+    esac
+    if ! bar_pid_ok "$pid"; then
+        rm_pidfile_if "$pidfile" "$pid"
+        stop_bar_by_pattern
+        return 0
+    fi
+    kill -TERM "$pid" 2>/dev/null
+    # Wait for the old loop to actually die before starting another one: two
+    # loops writing xsetroot -name make the bar flicker between two strings.
+    # A zombie still answers kill -0, so stop waiting when it turns into one.
+    i=0
+    while [ "$i" -lt 40 ] && kill -0 "$pid" 2>/dev/null; do
+        state=
+        [ -r "/proc/$pid/stat" ] && read -r _s1 _s2 state _s3 < "/proc/$pid/stat" 2>/dev/null
+        [ "$state" = Z ] && break
+        sleep 0.05
+        i=$((i + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null && bar_pid_ok "$pid"; then
+        kill -KILL "$pid" 2>/dev/null
+    fi
+    rm_pidfile_if "$pidfile" "$pid"
+}
+
+clear_bar_text() {
+    # A single space, not "": an empty WM_NAME makes dwm fall back to its
+    # "dwm-<version>" text instead of showing nothing.
+    command -v xsetroot >/dev/null 2>&1 && xsetroot -name " " 2>/dev/null
+    return 0
 }
 
 apply_bar() {
+    local pidfile pid i
     stop_bar
-    if [ "$BAR_STATUS" = off ]; then
-        command -v xsetroot >/dev/null 2>&1 && xsetroot -name "" 2>/dev/null
+    case $BAR_STATUS in
+        off) clear_bar_text; return 0 ;;
+        minimal) ;; # legacy mode: dwm-status maps it to clock only
+        *) [ -n "$BAR_ITEMS" ] || { clear_bar_text; return 0; } ;;
+    esac
+    if [ -z "${DISPLAY:-}" ]; then
+        errbox "Not in an X11 session; the bar will start at next login."
         return 0
     fi
     [ -x "$BIN/dwm-status" ] ||
         { errbox "dwm-status not found in $BIN."; return 1; }
     detach "$BIN/dwm-status"
+    # Verify the new loop actually took over before claiming success. It
+    # exits silently on some startup failures (missing xsetroot, a duplicate
+    # guard, unwritable cache), which would otherwise freeze the bar on the
+    # old text with no error shown.
+    pidfile=$(status_pidfile)
+    i=0
+    while [ "$i" -lt 20 ]; do
+        pid=$(cat "$pidfile" 2>/dev/null)
+        case $pid in
+            ''|*[!0-9]*) ;;
+            *) bar_pid_ok "$pid" && return 0 ;;
+        esac
+        sleep 0.05
+        i=$((i + 1))
+    done
+    errbox "The status bar did not start.\n\nCheck that xsetroot is installed and that $BIN/dwm-status is executable and runs in this session."
+    return 1
 }
 
 apply_wallpaper() {
@@ -243,21 +372,32 @@ label_fallback() {
     esac
 }
 
-label_bar() {
-    case $1 in
-        full)    echo "Full ($(bar_item_count) segments)" ;;
-        minimal) echo "Clock only" ;;
-        off)     echo "Disabled" ;;
-        *)       echo "$1" ;;
+# The segment list the bar effectively shows, honoring legacy modes.
+current_bar_items() {
+    case $BAR_STATUS in
+        off)     printf '' ;;
+        minimal) printf 'clock' ;;
+        *)       printf '%s' "$BAR_ITEMS" ;;
     esac
 }
 
-bar_item_count() {
+items_count() {
     local n=0 it
-    for it in $BAR_ITEMS; do
-        case " $BAR_ITEM_NAMES " in *" $it "*) n=$((n + 1)) ;; esac
-    done
+    for it in $1; do n=$((n + 1)); done
     echo "$n"
+}
+
+label_bar() {
+    local items it out=
+    items=$(current_bar_items)
+    [ -n "$items" ] || { echo "Off"; return; }
+    [ "$items" = "clock" ] && { echo "Clock only"; return; }
+    if [ "$(items_count "$items")" -le 4 ]; then
+        for it in $items; do out="${out:+$out · }$it"; done
+        echo "$out"
+    else
+        echo "$(items_count "$items") items"
+    fi
 }
 
 bar_item_desc() {
@@ -511,41 +651,91 @@ pick_wallpaper_dir() {
     update WALLPAPER_DIR "$expanded"
 }
 
+# One entry point for the bar: pick which segments to show (nothing selected
+# means no bar at all), then pick their order from right to left — the first
+# item tapped in the ordering step ends up at the far right of the bar.
+# BAR_ITEMS itself is stored in display order (left to right), which is the
+# order dwm-status renders it in.
 pick_bar() {
-    local sel
-    sel=$(ui "Status bar" --notags --menu \
-        "What should the dwm bar show?\nRestarting the bar applies the change immediately." \
-        13 76 4 \
-        "full"    "Volume and clock$(cur "$BAR_STATUS" full)" \
-        "minimal" "Clock only$(cur "$BAR_STATUS" minimal)" \
-        "off"     "No status text$(cur "$BAR_STATUS" off)" \
-    ) || return 0
-    [ -n "$sel" ] || return 0
-    update BAR_STATUS "$sel" || return 1
-    confirm "Restart the status bar now?" && apply_bar
-    return 0
-}
+    local cur it sel new rev ordered right_picks prev_ordered cancelled args=()
+    cur=$(current_bar_items)
 
-pick_bar_items() {
-    local it sel new args=()
+    # --- Step 1: choose the set -------------------------------------------
     for it in $BAR_ITEM_NAMES; do
-        case " $BAR_ITEMS " in
+        case " $cur " in
             *" $it "*) args+=("$it" "$(bar_item_desc "$it")" ON) ;;
             *)         args+=("$it" "$(bar_item_desc "$it")" OFF) ;;
         esac
     done
-    sel=$(ui "Bar items" --checklist \
-        "Choose what the full bar shows.\nMinimal mode always shows the clock." \
+    sel=$(ui "Status bar" --checklist \
+        "Choose what the bar shows. Select nothing for no status text." \
         20 78 10 "${args[@]}") || return 0
     sel=${sel//\"/}
+
     new=
     for it in $BAR_ITEM_NAMES; do
-        case " $sel " in
-            *" $it "*) new="${new:+$new }$it" ;;
-        esac
+        case " $sel " in *" $it "*) new="${new:+$new }$it" ;; esac
     done
-    update BAR_ITEMS "$new" || return 1
-    confirm "Restart the status bar now?" && apply_bar
+
+    if [ -z "$new" ]; then
+        # One rewrite for both keys so the pair can never diverge.
+        write_key BAR_STATUS off BAR_ITEMS "" ||
+            { errbox "Could not write $CONF."; return 1; }
+        apply_bar
+        return 0
+    fi
+
+    # Default order: previously shown items keep their relative order, then
+    # newly added ones in canonical order.
+    prev_ordered=
+    for it in $cur; do
+        case " $new " in *" $it "*) prev_ordered="${prev_ordered:+$prev_ordered }$it" ;; esac
+    done
+    for it in $new; do
+        case " $prev_ordered " in *" $it "*) ;; *) prev_ordered="${prev_ordered:+$prev_ordered }$it" ;; esac
+    done
+
+    # --- Step 2: order, rightmost first (skipped for a single item) -------
+    ordered=$prev_ordered
+    if [ "$(items_count "$new")" -gt 1 ]; then
+        right_picks=
+        cancelled=0
+        while :; do
+            args=("__done__" "Done — keep the rest in their current relative order")
+            for it in $prev_ordered; do
+                case " $right_picks " in *" $it "*) continue ;; esac
+                args+=("$it" "$(bar_item_desc "$it")")
+            done
+            [ "${#args[@]}" -gt 2 ] || break
+            sel=$(ui "Bar order" --notags --menu \
+                "Tap items from RIGHT to LEFT, in the order they should appear on the bar (first tap = far right).\nChosen so far (right to left): ${right_picks:-none}" \
+                18 78 10 "${args[@]}") || { cancelled=1; break; }
+            [ -n "$sel" ] || { cancelled=1; break; }
+            [ "$sel" = "__done__" ] && break
+            right_picks="${right_picks:+$right_picks }$sel"
+        done
+        # Cancelling the ordering step cancels the whole change, as in step 1.
+        [ "$cancelled" -eq 0 ] || return 0
+        # Unpicked items keep their relative order at the left end; the
+        # picked ones follow in reverse pick order.
+        ordered=
+        for it in $prev_ordered; do
+            case " $right_picks " in *" $it "*) ;; *) ordered="${ordered:+$ordered }$it" ;; esac
+        done
+        rev=
+        for it in $right_picks; do rev="$it${rev:+ $rev}"; done
+        for it in $rev; do ordered="${ordered:+$ordered }$it"; done
+    fi
+
+    # One rewrite for both keys so the pair can never diverge. The values are
+    # built from the allowlisted item names above; valid_value is a final
+    # guard before anything is written and re-sourced.
+    valid_value "$ordered" || { errbox "Could not store the bar items in $CONF."; return 1; }
+    write_key BAR_STATUS full BAR_ITEMS "$ordered" ||
+        { errbox "Could not write $CONF."; return 1; }
+    # Apply unconditionally: asking "restart now?" meant a "No" left the old
+    # bar running while the menu already showed the new selection.
+    apply_bar
     return 0
 }
 
@@ -586,6 +776,15 @@ pick_keyboard() {
         "Advanced XKB options, comma-separated. Leave empty for none.\nFor example: grp:rctrl_rshift_toggle" \
         11 76 "$XKB_OPTIONS") || return 0
 
+    # Validate BEFORE the optimistic apply and before anything is written:
+    # write_key's trailing load() sources the file, so an unchecked value
+    # containing a quote or $(...) would corrupt session.env (and run).
+    if ! valid_value "$layout" || ! valid_value "$options"; then
+        errbox "Layout or options contain characters that cannot be stored in $CONF."
+        return 1
+    fi
+    [ -n "$layout" ] || { errbox "Keyboard layout cannot be empty."; return 1; }
+
     XKB_LAYOUT=$layout
     XKB_OPTIONS=$options
     if ! apply_keyboard; then
@@ -595,8 +794,8 @@ pick_keyboard() {
         errbox "setxkbmap rejected that layout or options; nothing changed."
         return 1
     fi
-    write_key XKB_LAYOUT "$layout" >/dev/null
-    write_key XKB_OPTIONS "$options" >/dev/null
+    write_key XKB_LAYOUT "$layout" XKB_OPTIONS "$options" ||
+        { errbox "Could not write $CONF."; return 1; }
     return 0
 }
 
@@ -659,14 +858,22 @@ $( [ "$NIGHT_LIGHT" = true ] && echo "temperature ${NIGHT_LIGHT_TEMP} K" || echo
 }
 
 apply_all() {
+    local rc=0
     apply_cursor
     apply_keyboard
-    apply_bar
+    apply_bar || rc=1
     apply_wallpaper
     apply_night_light
-    ui "Apply" --msgbox \
-        "Applied.\n\nCursor, keyboard, status bar and night light are live. The wallpaper is being switched in the background." \
-        11 70
+    if [ "$rc" -ne 0 ]; then
+        ui "Apply" --msgbox \
+            "Mostly applied.\n\nThe status bar could not be restarted — see the previous notice. Everything else is live; the wallpaper is being switched in the background." \
+            11 72
+    else
+        ui "Apply" --msgbox \
+            "Applied.\n\nCursor, keyboard, status bar and night light are live. The wallpaper is being switched in the background." \
+            11 70
+    fi
+    return $rc
 }
 
 main_menu() {
@@ -674,12 +881,11 @@ main_menu() {
     while :; do
         choice=$(ui "Overview" --notags --menu \
             "X11 session settings — saved immediately and kept for future sessions." \
-            21 76 13 \
+            20 76 12 \
             "wallpaper" "$(printf '%-18s %s' 'Wallpaper mode' "$(label_mode "$WALLPAPER_MODE")")" \
             "fallback"  "$(printf '%-18s %s' 'Video fallback' "$(label_fallback "$VIDEO_FALLBACK_PREFERENCE")")" \
             "folder"    "$(printf '%-18s %s' 'Wallpaper folder' "$WALLPAPER_DIR")" \
-            "bar"       "$(printf '%-18s %s' 'Status bar' "$(label_bar "$BAR_STATUS")")" \
-            "items"     "$(printf '%-18s %s' 'Bar items' "$BAR_ITEMS")" \
+            "bar"       "$(printf '%-18s %s' 'Status bar' "$(label_bar)")" \
             "cursor"    "$(printf '%-18s %s' 'Cursor' "$CURSOR · ${CURSOR_SIZE} px")" \
             "keyboard"  "$(printf '%-18s %s' 'Keyboard' "$(label_layout "$XKB_LAYOUT") · $(label_options "$XKB_OPTIONS")")" \
             "audio"     "$(printf '%-18s %s' 'Audio at login' "$(label_onoff "$AUDIO")")" \
@@ -693,7 +899,6 @@ main_menu() {
             fallback)  pick_fallback ;;
             folder)    pick_wallpaper_dir ;;
             bar)       pick_bar ;;
-            items)     pick_bar_items ;;
             cursor)    pick_cursor ;;
             keyboard)  pick_keyboard ;;
             audio)     pick_audio ;;
@@ -751,7 +956,7 @@ case ${1-} in
     '')         have_ui || { printf 'speshell-settings: whiptail is required for the menu.\n' >&2; exit 1; }
                 main_menu ;;
     --dump)     dump ;;
-    --apply)    apply_cursor; apply_keyboard; apply_bar; apply_wallpaper; apply_night_light ;;
+    --apply)    rc=0; apply_cursor; apply_keyboard; apply_bar || rc=1; apply_wallpaper; apply_night_light; exit $rc ;;
     --set)      [ $# -eq 3 ] || { usage >&2; exit 2; }
                 update "$2" "$3"; exit $? ;;
     --help|-h)  usage ;;
