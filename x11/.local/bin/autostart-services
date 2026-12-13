@@ -3,7 +3,7 @@
 
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/session.env"
 unset BAR_STATUS BAR_ITEMS
-[ -f "$CONFIG" ] && . "$CONFIG"
+[ -r "$CONFIG" ] && . "$CONFIG"
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
@@ -19,8 +19,9 @@ if [ "$AUDIO" = true ]; then
     elif have pipewire; then
         if ! pgrep -x pipewire >/dev/null; then
             pipewire &
+            # Only wait when this run actually started it.
+            sleep 0.5
         fi
-        sleep 0.5
         if have wireplumber && ! pgrep -x wireplumber >/dev/null; then
             wireplumber &
         fi

@@ -3,14 +3,14 @@
 #
 # dwm itself draws the bar; this loop only feeds it through `xsetroot -name`.
 # It is intentionally tiny: one `date` (and one volume query when enabled) per
-# tick; everything else is read straight from /proc or /sys, no helper
-# processes. Values come from the shared ~/.config/session.env.
+# tick; everything else is read straight from /proc or /sys (plus `df` once a
+# minute when the disk segment is on). Values come from ~/.config/session.env.
 
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/session.env"
 # Ignore values inherited from the launcher's environment; the file (or the
 # defaults below) is the only source of truth.
 unset BAR_STATUS BAR_ITEMS
-[ -f "$CONFIG" ] && . "$CONFIG"
+[ -r "$CONFIG" ] && . "$CONFIG"
 
 BAR_STATUS=${BAR_STATUS:-full}
 
@@ -70,13 +70,16 @@ trap 'exit 0' 1 2 15
 # but its orphaned sleep kept holding the lock, so the new loop exited
 # silently and the bar froze on the old text.
 pid_is_self() {
-    # True if $1's command line runs a dwm-status script (a field whose
-    # basename is dwm-status).
+    # True if $1's command line is an interpreter running a dwm-status
+    # script: argv[0] sh/dash/bash/busybox, script as argv[1] (argv[2] for
+    # `busybox sh ...`). Processes merely mentioning the path — an editor
+    # opening this file — do not match.
     [ -r "/proc/$1/cmdline" ] || return 1
     _cmd=$(tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null)
-    for _f in $_cmd; do
-        [ "${_f##*/}" = "dwm-status" ] && return 0
-    done
+    set -- $_cmd
+    case ${1##*/} in sh|dash|bash|busybox) ;; *) return 1 ;; esac
+    [ "${2##*/}" = "dwm-status" ] && return 0
+    [ "${1##*/}" = busybox ] && [ "${2##*/}" = sh ] && [ "${3##*/}" = "dwm-status" ] && return 0
     return 1
 }
 
@@ -140,21 +143,41 @@ if [ "$BAR_STATUS" = off ] || [ -z "$BAR_ITEMS" ]; then
     exit 0
 fi
 
-if [ "$HAVE_PIDFILE" -eq 1 ] && ! claim_pidfile; then
-    # A live incumbent owns the bar; a duplicate start must not fight it.
-    owner_is_live_self && exit 0
-    # Stale entry (dead or recycled pid): remove only if unchanged, retry.
-    _cur=$(cat "$PIDFILE" 2>/dev/null)
-    [ "$(cat "$PIDFILE" 2>/dev/null)" = "$_cur" ] && rm -f "$PIDFILE"
-    # If the claim still fails, run without a pidfile rather than not at
-    # all: an unverified bar beats a frozen one.
-    claim_pidfile || HAVE_PIDFILE=0
+# The loop cannot run without these; check before claiming/purging anything
+# so a broken PATH never leaves a killed incumbent and no writer.
+command -v xsetroot >/dev/null 2>&1 || exit 0
+command -v sleep >/dev/null 2>&1 || exit 0
+
+if [ "$HAVE_PIDFILE" -eq 1 ]; then
+    # Claim, retrying briefly: an incumbent that is TERM'd but still running
+    # its trap (up to ~2 s under a hung helper) must not make us give up for
+    # good — waiting it out lets the claim land as soon as it dies. A healthy
+    # incumbent simply outlasts the retries and we exit as a duplicate.
+    _i=0
+    while [ "$_i" -lt 40 ]; do
+        claim_pidfile && break
+        if owner_is_live_self; then
+            sleep 0.05
+            _i=$((_i + 1))
+            continue
+        fi
+        # Stale entry (dead or recycled pid): remove only if unchanged.
+        _cur=$(cat "$PIDFILE" 2>/dev/null)
+        [ "$(cat "$PIDFILE" 2>/dev/null)" = "$_cur" ] && rm -f "$PIDFILE"
+        claim_pidfile && break
+        sleep 0.05
+        _i=$((_i + 1))
+    done
+    if [ "$(cat "$PIDFILE" 2>/dev/null)" != "$$" ]; then
+        # Still owned by a live incumbent after the retries: duplicate start.
+        owner_is_live_self && exit 0
+        # Otherwise run without a pidfile rather than not at all: an
+        # unverified bar beats a frozen one.
+        HAVE_PIDFILE=0
+    fi
 fi
 
 stop_others
-
-command -v xsetroot >/dev/null 2>&1 || exit 0
-command -v sleep >/dev/null 2>&1 || exit 0
 
 # Nerd Font glyphs (Symbols Nerd Font), written as bytes so no locale or
 # $'\u' bashism is involved.
@@ -200,35 +223,62 @@ append() {
     fi
 }
 
+try_pamixer() {
+    command -v pamixer >/dev/null 2>&1 || return 0
+    _t pamixer --get-volume-human 2>/dev/null
+}
+
+try_wpctl() {
+    command -v wpctl >/dev/null 2>&1 || return 0
+    _raw=$(_t wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null) || _raw=
+    case $_raw in
+        *MUTED*) printf '%s\n' muted; return 0 ;;
+    esac
+    # Function-local positional parameters.
+    set -- $_raw
+    case ${2-} in
+        ''|*[!0-9.]*) return 0 ;;
+    esac
+    awk -v v="$2" 'BEGIN { printf "%d%%\n", v * 100 + 0.5 }'
+}
+
+try_amixer() {
+    command -v amixer >/dev/null 2>&1 || return 0
+    _t amixer get Master 2>/dev/null | awk '
+        /\[off\]/ { off = 1 }
+        /\[[0-9]+%\]/ {
+            if (match($0, /\[[0-9]+%\]/))
+                pct = substr($0, RSTART + 1, RLENGTH - 2)
+        }
+        END { if (off) print "muted"; else if (pct != "") print pct }'
+}
+
+VOL=
+_vol_backend=
 get_volume() {
-    # Try each backend until one produces output; a present-but-broken tool
-    # (e.g. no audio server) must not mask the fallbacks.
-    _vol=
-    if command -v pamixer >/dev/null 2>&1; then
-        _vol=$(_t pamixer --get-volume-human 2>/dev/null)
-        if [ -n "$_vol" ]; then printf '%s\n' "$_vol"; return; fi
-    fi
-    if command -v wpctl >/dev/null 2>&1; then
-        _raw=$(_t wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null) || _raw=
-        case $_raw in
-            *MUTED*) printf '%s\n' muted; return ;;
+    # Sets VOL (empty if no backend answers). Runs in the main shell so the
+    # working backend is remembered across ticks: a present-but-hanging
+    # pamixer is then paid for once, not taxed on every tick forever.
+    VOL=
+    case $_vol_backend in
+        pamixer) VOL=$(try_pamixer) ;;
+        wpctl) VOL=$(try_wpctl) ;;
+        amixer) VOL=$(try_amixer) ;;
+    esac
+    [ -n "$VOL" ] && return 0
+    for _be in pamixer wpctl amixer; do
+        [ "$_be" = "$_vol_backend" ] && continue
+        case $_be in
+            pamixer) VOL=$(try_pamixer) ;;
+            wpctl) VOL=$(try_wpctl) ;;
+            amixer) VOL=$(try_amixer) ;;
         esac
-        # Function-local positional parameters; callers pass none.
-        set -- $_raw
-        if [ -n "${_raw:-}" ] && [ -n "${2:-}" ]; then
-            awk -v v="$2" 'BEGIN { printf "%d%%\n", v * 100 + 0.5 }'
-            return
+        if [ -n "$VOL" ]; then
+            _vol_backend=$_be
+            return 0
         fi
-    fi
-    if command -v amixer >/dev/null 2>&1; then
-        _t amixer get Master 2>/dev/null | awk '
-            /\[off\]/ { off = 1 }
-            /\[[0-9]+%\]/ {
-                if (match($0, /\[[0-9]+%\]/))
-                    pct = substr($0, RSTART + 1, RLENGTH - 2)
-            }
-            END { if (off) print "muted"; else if (pct != "") print pct }'
-    fi
+    done
+    _vol_backend=
 }
 
 add_battery() {
@@ -244,7 +294,7 @@ add_battery() {
             100|9[0-9]) icon=$ICON_BAT_FULL ;;
             [6-8][0-9]) icon=$ICON_BAT_75 ;;
             [3-5][0-9]) icon=$ICON_BAT_50 ;;
-            [1-2][0-9]) icon=$ICON_BAT_25 ;;
+            9|[1-2][0-9]) icon=$ICON_BAT_25 ;;
             *)          icon=$ICON_BAT_EMPTY ;;
         esac
         [ "$state" = Charging ] && icon=$ICON_BOLT
@@ -342,7 +392,8 @@ while :; do
                 append "$ICON_CLOCK" "$clock_txt"
                 ;;
             volume)
-                vol=$(get_volume)
+                get_volume
+                vol=$VOL
                 case $vol in
                     '')      ;;
                     *muted*) append "$ICON_MUTE" "muted" ;;

@@ -7,7 +7,7 @@
 # `autostart`, which runs alongside dwm.
 
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/session.env"
-[ -f "$CONFIG" ] && . "$CONFIG"
+[ -r "$CONFIG" ] && . "$CONFIG"
 
 : "${CURSOR:=Kaela-Kovalskia-v2}"
 : "${CURSOR_SIZE:=24}"

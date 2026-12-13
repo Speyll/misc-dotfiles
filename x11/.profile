@@ -1,11 +1,13 @@
 # ~/.profile: executed by login shells
 
-# Source .bashrc if available
-[ -n "$BASH_VERSION" ] && [ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"
-
-# Add directories to PATH without duplicates
+# Add directories to PATH without duplicates. POSIX on purpose: login shells
+# are not always bash, so no [[ ]] here.
 path_prepend() {
-    [ -d "$1" ] && [[ ":$PATH:" != *":$1:"* ]] && PATH="$1:$PATH"
+    [ -d "$1" ] || return 0
+    case ":$PATH:" in
+        *":$1:"*) ;;
+        *) PATH="$1:$PATH" ;;
+    esac
 }
 
 # User binaries and Nix paths (priority order)
@@ -70,3 +72,6 @@ export QT_QPA_PLATFORMTHEME=qt6ct
 export QT_QPA_PLATFORMTHEME_QT6=qt6ct
 export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
 # Cursor theme/size and keyboard live in ~/.config/session.env (see .xinitrc).
+
+# Source .bashrc last, once PATH and the environment are set up.
+[ -n "$BASH_VERSION" ] && [ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"

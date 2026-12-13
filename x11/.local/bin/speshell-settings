@@ -11,7 +11,7 @@
 # main dotfiles repo stays Wayland-only; this file is only ever installed by
 # the X11 overlay.
 #
-# Usage: speshell-settings [--dump | --apply | --set KEY VALUE]
+# Usage: speshell-settings [--dump | --apply | --set KEY VALUE | --help]
 
 set -uo pipefail
 
@@ -32,7 +32,7 @@ load() {
     # Reset first: a key deleted from the file by hand must fall back to its
     # default instead of keeping the value loaded earlier in this session.
     for _k in $KEYS; do unset "$_k"; done
-    [ -f "$CONF" ] && . "$CONF"
+    [ -r "$CONF" ] && . "$CONF"
     WALLPAPER_MODE=${WALLPAPER_MODE:-swaybg-local}
     VIDEO_FALLBACK_PREFERENCE=${VIDEO_FALLBACK_PREFERENCE:-still}
     WALLPAPER_DIR=${WALLPAPER_DIR:-${XDG_PICTURES_DIR:-$HOME/Pictures}/walls}
@@ -51,7 +51,7 @@ load() {
         done
     fi
     BAR_ITEMS=$_clean
-    CURSOR=${CURSOR:-Adwaita}
+    CURSOR=${CURSOR:-Kaela-Kovalskia-v2}
     CURSOR_SIZE=${CURSOR_SIZE:-24}
     XKB_LAYOUT=${XKB_LAYOUT:-us}
     XKB_OPTIONS=${XKB_OPTIONS:-}
@@ -197,16 +197,27 @@ status_pidfile() {
 }
 
 bar_pid_ok() {
-    # True if $1's command line runs a dwm-status script (a field whose
-    # basename is dwm-status). The pidfile can outlive its process and the
-    # pid be recycled, so never signal a pid that cannot be verified. A
-    # zombie has an empty cmdline and correctly fails this check.
-    local pid=$1 cmd f
-    [ -r "/proc/$pid/cmdline" ] || return 0
+    # True if $1's command line is an interpreter running a dwm-status
+    # script (argv[0] sh/dash/bash/busybox; script as argv[1], or argv[2]
+    # for `busybox sh ...`), so processes merely mentioning the path — an
+    # editor opening this file — do not match. A zombie (empty cmdline)
+    # correctly fails. Without $2 the check fails open when /proc is
+    # unreadable (a vanished pid needs no stopping); with $2=strict it
+    # fails closed, for verifying a just-started loop where a process that
+    # wrote the pidfile and instantly died must not pass.
+    local pid=$1 strict=${2-} cmd f n=0 a0= a1= a2=
+    if [ ! -r "/proc/$pid/cmdline" ]; then
+        [ -n "$strict" ] && return 1
+        return 0
+    fi
     cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
     for f in $cmd; do
-        [ "${f##*/}" = "dwm-status" ] && return 0
+        n=$((n + 1))
+        case $n in 1) a0=$f ;; 2) a1=$f ;; 3) a2=$f ;; esac
     done
+    case ${a0##*/} in sh|dash|bash|busybox) ;; *) return 1 ;; esac
+    [ "${a1##*/}" = "dwm-status" ] && return 0
+    [ "${a0##*/}" = busybox ] && [ "${a1##*/}" = sh ] && [ "${a2##*/}" = dwm-status ] && return 0
     return 1
 }
 
@@ -313,7 +324,7 @@ apply_bar() {
         pid=$(cat "$pidfile" 2>/dev/null)
         case $pid in
             ''|*[!0-9]*) ;;
-            *) bar_pid_ok "$pid" && return 0 ;;
+            *) bar_pid_ok "$pid" strict && return 0 ;;
         esac
         sleep 0.05
         i=$((i + 1))
@@ -370,6 +381,14 @@ label_fallback() {
         video) echo "Prefer video" ;;
         *)     echo "$1" ;;
     esac
+}
+
+label_wallpaper() {
+    local base=${WALLPAPER_DIR%/}
+    base=${base##*/}
+    [ -n "$base" ] || base="/"
+    if [ "${#base}" -gt 20 ]; then base="${base:0:19}…"; fi
+    echo "$(label_mode "$WALLPAPER_MODE") · $base"
 }
 
 # The segment list the bar effectively shows, honoring legacy modes.
@@ -607,48 +626,83 @@ member() {
 
 # --- Menus -----------------------------------------------------------------
 
-pick_wallpaper() {
+pick_wallpaper_mode() {
     local sel
-    sel=$(ui "Wallpaper" --notags --menu \
-        "How should the wallpaper be drawn?\nChanges are saved immediately; applying is optional." \
+    sel=$(ui "Wallpaper mode" --notags --menu \
+        "How should the wallpaper be drawn?\nSaved and applied immediately." \
         13 76 5 \
         "mpvpaper-online"      "Live video — animated, downloaded from the online feed$(cur "$WALLPAPER_MODE" mpvpaper-online)" \
         "swaybg-random-online" "Random stills — downloaded from the online feed$(cur "$WALLPAPER_MODE" swaybg-random-online)" \
         "swaybg-random"        "Random stills — picked from your wallpaper folder$(cur "$WALLPAPER_MODE" swaybg-random)" \
         "swaybg-local"         "Fixed stills — wall and portrait_wall, always the same$(cur "$WALLPAPER_MODE" swaybg-local)" \
-    ) || return 0
-    [ -n "$sel" ] || return 0
+    ) || return 1
+    [ -n "$sel" ] || return 1
     update WALLPAPER_MODE "$sel" || return 1
-    confirm "Apply the new wallpaper now?" && apply_wallpaper
+    apply_wallpaper
     return 0
 }
 
-pick_fallback() {
+pick_wallpaper_fallback() {
     local sel
     sel=$(ui "Video fallback" --notags --menu \
-        "When no video matches the screen orientation, what should be preferred?" \
+        "When no video matches the screen orientation, what should be preferred?\nOnly affects the live-video mode; saved and applied immediately." \
         11 76 3 \
         "still" "Still image — sharper, no download$(cur "$VIDEO_FALLBACK_PREFERENCE" still)" \
         "video" "The other orientation's video$(cur "$VIDEO_FALLBACK_PREFERENCE" video)" \
-    ) || return 0
-    [ -n "$sel" ] && update VIDEO_FALLBACK_PREFERENCE "$sel"
+    ) || return 1
+    [ -n "$sel" ] || return 1
+    update VIDEO_FALLBACK_PREFERENCE "$sel" || return 1
+    apply_wallpaper
+    return 0
 }
 
-pick_wallpaper_dir() {
+pick_wallpaper_folder() {
     local dir expanded
     dir=$(ui "Wallpaper folder" --inputbox \
         "Folder scanned by the local wallpaper modes.\nAccepts an absolute path or one starting with ~/." \
-        11 76 "$WALLPAPER_DIR") || return 0
-    [ -n "$dir" ] || return 0
+        11 76 "$WALLPAPER_DIR") || return 1
+    [ -n "$dir" ] || return 1
     expanded=$(normalize_dir "$dir")
+    if [ -e "$expanded" ] && [ ! -d "$expanded" ]; then
+        errbox "$expanded exists but is not a folder."
+        return 1
+    fi
     if [ ! -d "$expanded" ]; then
         if confirm "This folder does not exist:\n\n$expanded\n\nCreate it?"; then
             mkdir -p "$expanded" || { errbox "Could not create $expanded."; return 1; }
         else
-            return 0
+            return 1
         fi
     fi
-    update WALLPAPER_DIR "$expanded"
+    update WALLPAPER_DIR "$expanded" || return 1
+    apply_wallpaper
+    return 0
+}
+
+# One entry point for everything wallpaper: mode, video fallback and the
+# folder all feed the same service, so they live in one submenu. Every
+# change is saved and applied immediately, mirroring the status bar.
+# Cancelling a sub-picker returns here without changing anything.
+pick_wallpaper() {
+    local choice
+    while :; do
+        choice=$(ui "Wallpaper" --notags --menu \
+            "Saved and applied immediately.\nThe fallback preference only affects the live-video mode." \
+            15 76 5 \
+            "mode"     "$(printf '%-18s %s' 'Mode' "$(label_mode "$WALLPAPER_MODE")")" \
+            "fallback" "$(printf '%-18s %s' 'Video fallback' "$(label_fallback "$VIDEO_FALLBACK_PREFERENCE")")" \
+            "folder"   "$(printf '%-18s %s' 'Folder' "$WALLPAPER_DIR")" \
+            "apply"    "$(printf '%-18s %s' 'Apply now' 'Restart the wallpaper service')" \
+            "back"     "$(printf '%-18s %s' 'Back' 'Return to the overview')" \
+        ) || break
+        case $choice in
+            mode)     pick_wallpaper_mode ;;
+            fallback) pick_wallpaper_fallback ;;
+            folder)   pick_wallpaper_folder ;;
+            apply)    apply_wallpaper ;;
+            *)        break ;;
+        esac
+    done
 }
 
 # One entry point for the bar: pick which segments to show (nothing selected
@@ -760,8 +814,11 @@ pick_cursor() {
     fi
     case $size in ''|*[!0-9]*) errbox "Cursor size must be a number."; return 1 ;; esac
 
-    update CURSOR "$sel" || return 1
-    update CURSOR_SIZE "$size" || return 1
+    valid_value "$sel" || { errbox "Could not store the cursor theme in $CONF."; return 1; }
+    # One atomic rewrite for the pair (theme from a filesystem glob is still
+    # value-checked above; $size is numeric-validated already).
+    write_key CURSOR "$sel" CURSOR_SIZE "$size" ||
+        { errbox "Could not write $CONF."; return 1; }
     apply_cursor
     return 0
 }
@@ -881,10 +938,8 @@ main_menu() {
     while :; do
         choice=$(ui "Overview" --notags --menu \
             "X11 session settings — saved immediately and kept for future sessions." \
-            20 76 12 \
-            "wallpaper" "$(printf '%-18s %s' 'Wallpaper mode' "$(label_mode "$WALLPAPER_MODE")")" \
-            "fallback"  "$(printf '%-18s %s' 'Video fallback' "$(label_fallback "$VIDEO_FALLBACK_PREFERENCE")")" \
-            "folder"    "$(printf '%-18s %s' 'Wallpaper folder' "$WALLPAPER_DIR")" \
+            18 76 10 \
+            "wallpaper" "$(printf '%-18s %s' 'Wallpaper' "$(label_wallpaper)")" \
             "bar"       "$(printf '%-18s %s' 'Status bar' "$(label_bar)")" \
             "cursor"    "$(printf '%-18s %s' 'Cursor' "$CURSOR · ${CURSOR_SIZE} px")" \
             "keyboard"  "$(printf '%-18s %s' 'Keyboard' "$(label_layout "$XKB_LAYOUT") · $(label_options "$XKB_OPTIONS")")" \
@@ -896,8 +951,6 @@ main_menu() {
             "quit"      "Exit") || break
         case $choice in
             wallpaper) pick_wallpaper ;;
-            fallback)  pick_fallback ;;
-            folder)    pick_wallpaper_dir ;;
             bar)       pick_bar ;;
             cursor)    pick_cursor ;;
             keyboard)  pick_keyboard ;;

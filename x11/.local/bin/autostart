@@ -6,7 +6,7 @@
 # user-facing choice, and this file only wires X11 services around it.
 
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/session.env"
-[ -f "$CONFIG" ] && . "$CONFIG"
+[ -r "$CONFIG" ] && . "$CONFIG"
 
 LOG="${LOG:-${XDG_CACHE_HOME:-$HOME/.cache}/autostart.log}"
 export LOG
@@ -81,7 +81,7 @@ fi
 
 # 4. Interface settings.
 if have gsettings; then
-    gsettings set org.gnome.desktop.interface cursor-theme "${CURSOR:-Adwaita}" 2>/dev/null
+    gsettings set org.gnome.desktop.interface cursor-theme "${CURSOR:-Kaela-Kovalskia-v2}" 2>/dev/null
     gsettings set org.gnome.desktop.interface cursor-size "${CURSOR_SIZE:-24}" 2>/dev/null
     gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' 2>/dev/null
 fi

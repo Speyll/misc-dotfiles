@@ -1,45 +1,59 @@
 #!/bin/sh
 # dmenu-desktop — launch a .desktop application through dmenu.
 
-APP_DIRS="
-/usr/share/applications
-$HOME/.local/share/applications
-/var/lib/flatpak/exports/share/applications
-$HOME/.local/share/flatpak/exports/share/applications
-"
+# App dirs are collected positionally so a $HOME containing spaces or glob
+# characters cannot break the scan.
+set --
+for _d in \
+    /usr/share/applications \
+    "$HOME/.local/share/applications" \
+    /var/lib/flatpak/exports/share/applications \
+    "$HOME/.local/share/flatpak/exports/share/applications"; do
+    [ -d "$_d" ] && set -- "$@" "$_d"
+done
+[ $# -gt 0 ] || exit 0
 
 TERM_CMD=${TERMINAL:-st}
 
-# Build the list from the English Name= lines only (localized names would
-# otherwise duplicate every entry).
+# One scan serves both steps: -H prefixes each match with its file, so the
+# choice resolves from the same list instead of rescanning after the user
+# picks (which doubled the latency between click and launch). Lines look
+# like "path:Name=App"; parsing keys on the first ":Name=" (none of the app
+# dirs above contain that literal), and the entry chosen is the first in
+# find order whose extracted name matches exactly — the same winner the old
+# grep -l | head produced.
+list=$(
+    find "$@" -name '*.desktop' -type f -print0 2>/dev/null |
+        xargs -0 grep -H -m1 '^Name=' 2>/dev/null
+)
+[ -n "$list" ] || exit 0
+
 choice=$(
-    # shellcheck disable=SC2086
-    find $APP_DIRS -name '*.desktop' -type f -print0 2>/dev/null |
-        xargs -0 grep -h -m1 '^Name=' 2>/dev/null |
-        sed 's/^Name=//' |
+    printf '%s\n' "$list" |
+        awk '{ i = index($0, ":Name="); if (i) print substr($0, i + 6) }' |
         sort -u |
         dmenu -i -p "Run:"
 )
-
 [ -n "$choice" ] || exit 0
 
-# Resolve the chosen name back to a desktop file, literally (no regex).
 file=$(
-    # shellcheck disable=SC2086
-    find $APP_DIRS -name '*.desktop' -type f -print0 2>/dev/null |
-        xargs -0 grep -l -x -F -m1 -- "Name=$choice" 2>/dev/null |
-        head -n1
+    printf '%s\n' "$list" |
+        awk -v want="$choice" '
+            { i = index($0, ":Name="); if (i && substr($0, i + 6) == want) { print substr($0, 1, i - 1); exit } }'
 )
-
 [ -n "$file" ] || exit 0
+
+# Parse Exec=/Terminal= (substr, not =-splitting: Exec values contain "=").
+# First occurrence wins, as with the old sed|head. Drop the desktop-entry
+# field codes (%f, %U, ...) — dmenu supplies no files.
+exec_line=$(awk '
+    /^Exec=/ && !seen { seen = 1; e = substr($0, 6) }
+    END { gsub(/%[fFuUdDnNickvm]/, "", e); gsub(/%%/, "%"); print e }
+' "$file")
+needs_term=$(awk '/^Terminal=/ { print substr($0, 10); exit }' "$file")
 
 # Terminal=true entries (nvim, htop, ...) must be wrapped in a terminal;
 # gio/D-Bus would otherwise start them with no tty at all.
-exec_line=$(sed -n 's/^Exec=//p' "$file" | head -n1)
-needs_term=$(sed -n 's/^Terminal=//p' "$file" | head -n1)
-# Drop the desktop-entry field codes (%f, %U, ...) — dmenu supplies no files.
-exec_line=$(printf '%s\n' "$exec_line" | sed 's/%[fFuUdDnNickvm]//g; s/%%/%/g')
-
 if [ "$needs_term" = true ] && [ -n "$exec_line" ]; then
     command -v "$TERM_CMD" >/dev/null 2>&1 || TERM_CMD=st
     if command -v setsid >/dev/null 2>&1; then

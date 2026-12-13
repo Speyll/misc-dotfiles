@@ -1,4 +1,10 @@
 #!/bin/sh
+# autostart-wallpaper — still/video wallpaper engine for the X11 session.
+#
+# Reads ~/.config/session.env (WALLPAPER_MODE, VIDEO_FALLBACK_PREFERENCE,
+# WALLPAPER_DIR). Stills are drawn with hsetroot, videos with xwinwrap+mpv.
+# With a file argument it sets that file as the wallpaper directly:
+#   autostart-wallpaper FILE [MONITOR]
 
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/session.env"
 [ -f "$CONFIG" ] && . "$CONFIG"
@@ -50,7 +56,7 @@ _t() {
 
 is_video_path() {
     case "$1" in
-        *.mp4|*.mkv|*.webm|*.avi|*.mov|*.MP4|*.MKV|*.WEBM|*.AVI|*.MOV) return 0 ;;
+        *.mp4|*.m4v|*.mkv|*.webm|*.ogv|*.avi|*.mov|*.MP4|*.M4V|*.MKV|*.WEBM|*.OGV|*.AVI|*.MOV) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -114,7 +120,8 @@ wallpaper_state_file() {
 get_saved_wallpaper() {
     state_file=$(wallpaper_state_file "$1")
     [ -r "$state_file" ] || return 1
-    saved=$(cat "$state_file" 2>/dev/null)
+    saved=
+    read -r saved < "$state_file" 2>/dev/null || return 1
     [ -s "$saved" ] || return 1
     printf '%s\n' "$saved"
 }
@@ -126,7 +133,7 @@ save_output_wallpaper() {
     output="$1"
     image="$2"
     key=$(monitor_key "$output")
-    state_file=$(wallpaper_state_file "$output")
+    state_file="$OUTPUT_STATE/$key.path"
 
     if is_video_path "$image"; then
         printf '%s\n' "$image" > "$state_file"
@@ -139,9 +146,13 @@ save_output_wallpaper() {
         *) ext=img ;;
     esac
     destination="$OUTPUT_STATE/$key.$ext"
-    temporary="$destination.$$"
-    cp -f "$image" "$temporary" || return 1
-    mv -f "$temporary" "$destination" || return 1
+    # Copying onto itself (non-target monitors re-saving their recorded
+    # image) would rewrite megabytes for nothing.
+    if [ "$image" != "$destination" ]; then
+        temporary="$destination.$$"
+        cp -f "$image" "$temporary" || return 1
+        mv -f "$temporary" "$destination" || return 1
+    fi
     printf '%s\n' "$destination" > "$state_file"
 }
 
@@ -170,6 +181,11 @@ apply_hsetroot() {
         else
             image="$landscape_image"
             [ "$orientation" != portrait ] || image="$portrait_image"
+        fi
+        # A portrait output without a usable portrait image falls back to
+        # the landscape one instead of failing the whole wallpaper.
+        if [ "$orientation" = portrait ] && [ ! -s "$image" ] && [ -s "$landscape_image" ]; then
+            image="$landscape_image"
         fi
         [ -n "$image" ] && [ -s "$image" ] || {
             echo "Error: No usable wallpaper for output '$output'." >&2
@@ -200,7 +216,11 @@ stop_pidfile() {
         pgid=$(ps -p "$pid" -o pgid= 2>/dev/null | tr -d '[:space:]')
         if [ "$pgid" = "$pid" ]; then
             kill -TERM "-$pid" 2>/dev/null
-            sleep 0.2
+            _i=0
+            while [ "$_i" -lt 20 ] && kill -0 "$pid" 2>/dev/null; do
+                sleep 0.02
+                _i=$((_i + 1))
+            done
             kill -KILL "-$pid" 2>/dev/null
         else
             kill -TERM "$pid" 2>/dev/null
@@ -438,27 +458,65 @@ download_best_video() {
     return 1
 }
 
+pid_is_wallpaper_run() {
+    # True if $1's command line is an interpreter running this script.
+    # Tracked-run pidfiles routinely outlive their processes, so identity
+    # must be re-verified before every signal — a recycled pid must never
+    # receive TERM/KILL.
+    [ -r "/proc/$1/cmdline" ] || return 1
+    _pw_cmd=$(tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null)
+    set -- $_pw_cmd
+    case ${1##*/} in sh|dash|bash|busybox) ;; *) return 1 ;; esac
+    [ "${2##*/}" = "autostart-wallpaper" ] && return 0
+    [ "${1##*/}" = busybox ] && [ "${2##*/}" = sh ] && [ "${3##*/}" = "autostart-wallpaper" ] && return 0
+    return 1
+}
+
 kill_tracked_runs() {
+    # Collect previous runs' pids once, verifying identity before signalling
+    # (see pid_is_wallpaper_run). Unverified or dead pids are simply dropped.
+    _tpids=
     if [ -f "$PID_FILE" ]; then
-        prev=$(cat "$PID_FILE" 2>/dev/null)
-        [ -n "$prev" ] && [ "$prev" != "$$" ] && kill -TERM "$prev" 2>/dev/null
+        _tp=
+        read -r _tp < "$PID_FILE" 2>/dev/null
+        case $_tp in
+            ''|*[!0-9]*) ;;
+            *) [ "$_tp" != "$$" ] && _tpids="$_tpids $_tp" ;;
+        esac
     fi
     for pf in "$RUN_DIR"/*.pid; do
         [ -f "$pf" ] || continue
-        pid=$(cat "$pf" 2>/dev/null)
-        [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null
-    done
-    sleep 0.15
-    if [ -f "$PID_FILE" ]; then
-        prev=$(cat "$PID_FILE" 2>/dev/null)
-        [ -n "$prev" ] && [ "$prev" != "$$" ] && kill -KILL "$prev" 2>/dev/null
-    fi
-    for pf in "$RUN_DIR"/*.pid; do
-        [ -f "$pf" ] || continue
-        pid=$(cat "$pf" 2>/dev/null)
-        [ -n "$pid" ] && kill -KILL "$pid" 2>/dev/null
+        _tp=
+        read -r _tp < "$pf" 2>/dev/null
+        case $_tp in
+            ''|*[!0-9]*) ;;
+            *) _tpids="$_tpids $_tp" ;;
+        esac
         rm -f "$pf"
     done
+    _tsignalled=
+    for _tp in $_tpids; do
+        if pid_is_wallpaper_run "$_tp" && kill -TERM "$_tp" 2>/dev/null; then
+            _tsignalled=1
+        fi
+    done
+    # Poll for actual death instead of a fixed sleep; escalate only for
+    # verified survivors.
+    if [ -n "$_tsignalled" ]; then
+        _ti=0
+        while [ "$_ti" -lt 40 ]; do
+            _talive=
+            for _tp in $_tpids; do
+                kill -0 "$_tp" 2>/dev/null && pid_is_wallpaper_run "$_tp" && _talive=1
+            done
+            [ -z "$_talive" ] && break
+            sleep 0.05
+            _ti=$((_ti + 1))
+        done
+        for _tp in $_tpids; do
+            kill -0 "$_tp" 2>/dev/null && pid_is_wallpaper_run "$_tp" && kill -KILL "$_tp" 2>/dev/null
+        done
+    fi
     printf '%s\n' "$$" > "$PID_FILE"
 }
 
@@ -482,7 +540,7 @@ if [ "$#" -gt 0 ]; then
 
     if is_video_path "$TARGET"; then
         [ "$TARGET" = "$CACHE_VID_LANDSCAPE" ] || cp -f "$TARGET" "$CACHE_VID_LANDSCAPE" || exit 1
-        apply_xwinwrap "$CACHE_VID_LANDSCAPE" "$CACHE_VID_LANDSCAPE" "$MONITOR"
+        apply_xwinwrap "$CACHE_VID_LANDSCAPE" "$CACHE_VID_LANDSCAPE" "$MONITOR" || exit 1
     else
         extension=${TARGET##*.}
         case "$extension" in

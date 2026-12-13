@@ -20,7 +20,10 @@ equivalents.
 | `.local/bin/speshell-settings` | X11 settings UI for `session.env` |
 | `.local/bin/x11-update` | Installs/updates this overlay plus the main dotfiles |
 | `.local/share/applications/speshell-settings.desktop` | X11 launcher entry (opens the UI in a terminal) |
-| `Downloads/{dwm,st,dmenu}` | Vanilla sources with the Porcelain palette |
+| `.profile` | Login-shell env (`TERMINAL=st`, XDG dirs, PATH); shell config itself comes from the main repo |
+| `.config/dunst/dunstrc` | Notification daemon styling (Porcelain) |
+| `.config/clipcat/*` | Clipboard-history daemon/menu config |
+| `Downloads/{dwm,st,dmenu}` | `config.def.h` templates only (Porcelain palette); `x11-update --build` fetches upstream sources and installs with these |
 
 ## Install / update
 
@@ -53,8 +56,8 @@ Settings live in the shared `~/.config/session.env`. Run:
 speshell-settings
 ```
 
-to change the wallpaper mode/folder, status bar, cursor, keyboard, audio,
-night light, network and Bluetooth. It opens in `$TERMINAL` (or `st`) when
+to change the wallpaper (mode, video fallback and folder in one section),
+status bar, cursor, keyboard, audio, night light, network and Bluetooth. It opens in `$TERMINAL` (or `st`) when
 started without a terminal — from dmenu, a keybind or the desktop entry. The
 wallpaper mode tokens still carry their historical names
 (`swaybg-random-online`, `mpvpaper-online`, ...) so the same file keeps
@@ -83,14 +86,16 @@ Core: `xorg`, `dwm`, `st`, `dmenu`, `hsetroot`, `dunst`, `clipcat`, `whiptail`,
 `rsync`.
 
 Optional: `Symbols Nerd Font` (bar icons; the dwm font list falls back to it),
-`xwinwrap` + `mpv` (video wallpapers), `redshift` or `gammastep` (night
-light), `pamixer`/`wireplumber` (volume), `gnome-keyring`,
+`xwinwrap` + `mpv` (video wallpapers), `curl` + `xrandr` (online wallpapers,
+monitor detection), `redshift` or `gammastep` (night light),
+`pamixer`/`wireplumber` (volume), `brightnessctl` (backlight keys),
+`maim` + `xclip` (screenshots), `nmcli`/`nmtui` and `bluetoothctl`/`bluetui`
+(settings network/Bluetooth entries), `gnome-keyring`,
 `lxqt-policykit-agent` (or another polkit agent), `openrgb`.
 
-Build the suckless tools after updating:
+Rebuild the suckless tools after updating (fetches the upstream sources,
+installs the overlay configs, then cleans up):
 
 ```sh
-cd ~/Downloads/dwm   && sudo make clean install
-cd ~/Downloads/st    && sudo make clean install
-cd ~/Downloads/dmenu && sudo make clean install
+x11-update --build
 ```

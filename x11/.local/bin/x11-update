@@ -10,7 +10,7 @@
 # $HOME, and every replaced file is first backed up, so local tweaks and
 # unrelated files survive. Use --dry-run first if you want to see the changes.
 #
-# Usage: x11-update [--dry-run] [--no-pull] [--main SRC] [--x11 SRC]
+# Usage: x11-update [--dry-run] [--no-pull] [--build] [--main SRC] [--x11 SRC] [-h|--help]
 
 set -u
 
@@ -116,6 +116,9 @@ fetch_repo() {
     dest=$2
     if [ -d "$dest/.git" ]; then
         [ "$PULL" -eq 1 ] || return 0
+        # A dry run must not mutate existing checkouts (it would still clone
+        # a missing one — there is nothing to diff against otherwise).
+        [ "$DRY" -eq 1 ] && return 0
         say "Updating $dest..."
         git -C "$dest" pull --ff-only ||
             die "could not update $dest (resolve the checkout, or rerun with --no-pull)"
@@ -180,6 +183,7 @@ EXCLUDES="--exclude=.git/ --exclude=/README.md --exclude=/LICENSE --exclude=/.gi
 sync_tree() {
     src=$1
     label=$2
+    tag=$3
     say "Syncing $label -> $HOME"
     # shellcheck disable=SC2086
     if [ "$DRY" -eq 1 ]; then
@@ -187,13 +191,16 @@ sync_tree() {
             die "rsync dry-run failed for $label"
         return 0
     fi
-    mkdir -p "$BACKUP" || die "could not create $BACKUP"
+    # Per-tree backup dirs: a file present in both repos would otherwise have
+    # the second pass overwrite the first pass's backup of the user's
+    # original file with the first repo's version.
+    mkdir -p "$BACKUP/$tag" || die "could not create $BACKUP/$tag"
     # shellcheck disable=SC2086
-    rsync $RSYNC_OPTS --backup --backup-dir="$BACKUP" $EXCLUDES "$src/" "$HOME/" ||
+    rsync $RSYNC_OPTS --backup --backup-dir="$BACKUP/$tag" $EXCLUDES "$src/" "$HOME/" ||
         die "rsync failed for $label"
 }
 
-sync_tree "$MAIN_DIR" "main dotfiles"
+sync_tree "$MAIN_DIR" "main dotfiles" main
 
 # session.env is the settings UI's state file, not a static dotfile. Preserve
 # the user's values across updates, but pick up keys the repo added since the
@@ -272,7 +279,7 @@ install_session_env() {
 }
 
 install_session_env
-sync_tree "$X11_DIR" "x11 overlay"
+sync_tree "$X11_DIR" "x11 overlay" x11
 
 if [ "$DRY" -eq 1 ]; then
     if [ -f "$HOME/.config/autostart.env" ]; then
@@ -365,7 +372,7 @@ for f in \
     "$HOME/.local/bin/dwm-status" \
     "$HOME/.local/bin/speshell-settings" \
     "$HOME/.local/bin/x11-update"; do
-    [ -f "$f" ] && chmod +x "$f" 2>/dev/null
+    [ -f "$f" ] && [ ! -x "$f" ] && chmod +x "$f" 2>/dev/null
 done
 
 if [ -f "$HOME/.config/autostart.env" ]; then
