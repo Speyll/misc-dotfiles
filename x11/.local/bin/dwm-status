@@ -2,8 +2,9 @@
 # dwm-status — minimal status text for the dwm bar.
 #
 # dwm itself draws the bar; this loop only feeds it through `xsetroot -name`.
-# It is intentionally tiny: one process, one sleep, no polling helpers beyond
-# the volume command. Values come from the shared ~/.config/session.env.
+# It is intentionally tiny: one `date` (and one volume query when enabled) per
+# tick; everything else is read straight from /proc or /sys, no helper
+# processes. Values come from the shared ~/.config/session.env.
 
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/session.env"
 [ -f "$CONFIG" ] && . "$CONFIG"
@@ -12,13 +13,38 @@ BAR_STATUS=${BAR_STATUS:-full}
 [ "$BAR_STATUS" = off ] && exit 0
 command -v xsetroot >/dev/null 2>&1 || exit 0
 
+# What the "full" bar contains; the settings UI edits this list.
+BAR_ITEMS=${BAR_ITEMS:-date clock volume battery network}
+
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}"
 PIDFILE="$CACHE/dwm-status.pid"
 mkdir -p "$CACHE" 2>/dev/null
 
-# Another live instance owns the bar already: leave it alone instead of
-# alternating between two xsetroot -name writers (which flickers).
-if [ -r "$PIDFILE" ]; then
+# One writer only. A second loop alternating xsetroot -name is exactly what
+# makes the bar flicker, so refuse to run alongside another instance.
+HAVE_LOCK=0
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$CACHE/dwm-status.lock" 2>/dev/null
+    if flock -n 9 2>/dev/null; then
+        HAVE_LOCK=1
+    else
+        exit 0
+    fi
+fi
+
+# Loops left over from an earlier session do not hold the lock above (they
+# predate it) but keep writing the bar until they notice X is gone. Stop them
+# before taking over. `pkill` would also match this very script (it is run by
+# sh), so skip our own pid explicitly.
+if command -v pgrep >/dev/null 2>&1; then
+    for stale in $(pgrep -f '^(/[^ ]*/)?(sh|dash|bash) [^ ]*/dwm-status$' 2>/dev/null); do
+        [ "$stale" = "$$" ] && continue
+        kill -TERM "$stale" 2>/dev/null
+    done
+fi
+
+# Without flock, fall back to the pidfile as the single-instance guard.
+if [ "$HAVE_LOCK" -eq 0 ] && [ -r "$PIDFILE" ]; then
     existing=$(cat "$PIDFILE" 2>/dev/null)
     case $existing in
         ''|*[!0-9]*) ;;
@@ -41,12 +67,40 @@ trap 'exit 0' 1 2 15
 
 # Nerd Font glyphs (Symbols Nerd Font), written as bytes so no locale or
 # $'\u' bashism is involved.
-ICON_VOL=$(printf '\357\200\250')   # U+F028 volume
-ICON_MUTE=$(printf '\357\200\246')  # U+F026 volume mute
-ICON_CLOCK=$(printf '\357\200\227') # U+F017 clock
+ICON_DATE=$(printf '\357\201\263')      # U+F073 calendar
+ICON_CLOCK=$(printf '\357\200\227')     # U+F017 clock
+ICON_VOL=$(printf '\357\200\250')       # U+F028 volume up
+ICON_MUTE=$(printf '\357\200\246')      # U+F026 volume off
+ICON_BAT_FULL=$(printf '\357\211\200')  # U+F240 battery full
+ICON_BAT_75=$(printf '\357\211\201')    # U+F241 battery 3/4
+ICON_BAT_50=$(printf '\357\211\202')    # U+F242 battery 1/2
+ICON_BAT_25=$(printf '\357\211\203')    # U+F243 battery 1/4
+ICON_BAT_EMPTY=$(printf '\357\211\204') # U+F244 battery empty
+ICON_BOLT=$(printf '\357\203\247')      # U+F0E7 bolt (charging)
+ICON_WIFI=$(printf '\357\207\253')      # U+F1EB wifi
+ICON_ETH=$(printf '\357\207\246')       # U+F1E6 plug (wired)
+ICON_NONET=$(printf '\357\200\215')     # U+F00D times (no link)
+ICON_LOAD=$(printf '\357\203\244')      # U+F0E4 tachometer
+ICON_DISK=$(printf '\357\202\240')      # U+F0A0 hdd
+ICON_UP=$(printf '\357\211\222')        # U+F252 hourglass
+ICON_KERNEL=$(printf '\357\205\274')    # U+F17C linux
 
 _t() {
     if command -v timeout >/dev/null 2>&1; then timeout 1 "$@"; else "$@"; fi
+}
+
+text=
+append() {
+    if [ -n "$2" ]; then
+        seg="$1 $2"
+    else
+        seg=$1
+    fi
+    if [ -z "$text" ]; then
+        text=$seg
+    else
+        text="$text  $seg"
+    fi
 }
 
 get_volume() {
@@ -72,22 +126,120 @@ get_volume() {
     fi
 }
 
+add_battery() {
+    for dev in /sys/class/power_supply/BAT*; do
+        [ -r "$dev/capacity" ] || continue
+        read -r cap < "$dev/capacity" 2>/dev/null || continue
+        state=
+        [ -r "$dev/status" ] && read -r state < "$dev/status" 2>/dev/null
+        case $cap in
+            100|9[0-9]) icon=$ICON_BAT_FULL ;;
+            [6-8][0-9]) icon=$ICON_BAT_75 ;;
+            [3-5][0-9]) icon=$ICON_BAT_50 ;;
+            [1-2][0-9]) icon=$ICON_BAT_25 ;;
+            *)          icon=$ICON_BAT_EMPTY ;;
+        esac
+        [ "$state" = Charging ] && icon=$ICON_BOLT
+        append "$icon" "$cap%"
+        return
+    done
+}
+
+add_network() {
+    icon=$ICON_NONET
+    seen=0
+    for dev in /sys/class/net/*; do
+        [ -e "$dev" ] || continue
+        case ${dev##*/} in lo) continue ;; esac
+        seen=1
+        read -r state < "$dev/operstate" 2>/dev/null || continue
+        [ "$state" = up ] || continue
+        case ${dev##*/} in
+            wlan*|wlp*|wlx*|wifi*) icon=$ICON_WIFI ;;
+            *)                     icon=$ICON_ETH ;;
+        esac
+    done
+    # A machine with only loopback has nothing to report.
+    [ "$seen" -eq 1 ] || return 0
+    append "$icon"
+}
+
+add_load() {
+    read -r load _ < /proc/loadavg 2>/dev/null || return
+    append "$ICON_LOAD" "$load"
+}
+
+add_disk() {
+    # df is the only helper here and only runs once a minute.
+    if [ -z "$disk_value" ] || [ "$tick" -ge "$disk_next" ]; then
+        disk_value=$(df -Pk "$HOME" 2>/dev/null |
+            awk 'NR == 2 { printf "%dG", $4 / 1048576 }')
+        disk_next=$((tick + 30))
+    fi
+    [ -n "$disk_value" ] && append "$ICON_DISK" "$disk_value"
+}
+
+add_uptime() {
+    read -r secs _ < /proc/uptime 2>/dev/null || return
+    secs=${secs%.*}
+    d=$((secs / 86400))
+    h=$(((secs % 86400) / 3600))
+    m=$(((secs % 3600) / 60))
+    if [ "$d" -gt 0 ]; then
+        up="${d}d ${h}h"
+    elif [ "$h" -gt 0 ]; then
+        up="${h}h ${m}m"
+    else
+        up="${m}m"
+    fi
+    append "$ICON_UP" "$up"
+}
+
+kernel=
+[ -r /proc/sys/kernel/osrelease ] && read -r kernel < /proc/sys/kernel/osrelease 2>/dev/null
+
+tick=0
+disk_value=
+disk_next=0
 while :; do
-    clock=$(date '+%a %d %b  %H:%M')
-    case $BAR_STATUS in
-        minimal)
-            text="$ICON_CLOCK $clock"
-            ;;
-        *)
-            vol=$(get_volume)
-            case $vol in
-                '')      level="$ICON_VOL" ;;
-                *muted*) level="$ICON_MUTE" ;;
-                *)       level="$ICON_VOL $vol" ;;
+    now=$(date '+%a %d %b|%H:%M')
+    date_txt=${now%%|*}
+    clock_txt=${now#*|}
+    text=
+    if [ "$BAR_STATUS" = minimal ]; then
+        append "$ICON_CLOCK" "$clock_txt"
+    else
+        for item in $BAR_ITEMS; do
+            case $item in
+                date)
+                    append "$ICON_DATE" "$date_txt"
+                    ;;
+                clock)
+                    append "$ICON_CLOCK" "$clock_txt"
+                    ;;
+                volume)
+                    vol=$(get_volume)
+                    case $vol in
+                        '')      ;;
+                        *muted*) append "$ICON_MUTE" "muted" ;;
+                        *)       append "$ICON_VOL" "$vol" ;;
+                    esac
+                    ;;
+                battery) add_battery ;;
+                network) add_network ;;
+                load)    add_load ;;
+                disk)    add_disk ;;
+                uptime)  add_uptime ;;
+                kernel)  [ -n "$kernel" ] && append "$ICON_KERNEL" "$kernel" ;;
             esac
-            text="$level  ·  $ICON_CLOCK $clock"
-            ;;
-    esac
-    xsetroot -name "  $text  "
-    sleep 2
+        done
+    fi
+    # If the display is gone (logout), stop instead of lingering as an orphan
+    # that would keep writing to the next session's bar.
+    xsetroot -name "  $text  " || exit 0
+    tick=$((tick + 1))
+    # Background + wait so a TERM interrupts the sleep and the trap runs at
+    # once instead of up to two seconds later.
+    sleep 2 &
+    wait $!
 done

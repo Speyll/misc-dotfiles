@@ -18,7 +18,11 @@ set -uo pipefail
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/session.env"
 BIN="${XDG_BIN_HOME:-$HOME/.local/bin}"
 
-KEYS="WALLPAPER_MODE VIDEO_FALLBACK_PREFERENCE WALLPAPER_DIR BAR_STATUS CURSOR CURSOR_SIZE XKB_LAYOUT XKB_OPTIONS AUDIO NIGHT_LIGHT NIGHT_LIGHT_TEMP NIGHT_LIGHT_LAT NIGHT_LIGHT_LON"
+KEYS="WALLPAPER_MODE VIDEO_FALLBACK_PREFERENCE WALLPAPER_DIR BAR_STATUS BAR_ITEMS CURSOR CURSOR_SIZE XKB_LAYOUT XKB_OPTIONS AUDIO NIGHT_LIGHT NIGHT_LIGHT_TEMP NIGHT_LIGHT_LAT NIGHT_LIGHT_LON"
+
+# Bar segments, in display order. Everything here is cheap to poll: /proc and
+# /sys reads, with at most one helper process (df, once a minute).
+BAR_ITEM_NAMES="date clock volume battery network load disk uptime kernel"
 
 # --- State -----------------------------------------------------------------
 
@@ -28,6 +32,7 @@ load() {
     VIDEO_FALLBACK_PREFERENCE=${VIDEO_FALLBACK_PREFERENCE:-still}
     WALLPAPER_DIR=${WALLPAPER_DIR:-${XDG_PICTURES_DIR:-$HOME/Pictures}/walls}
     BAR_STATUS=${BAR_STATUS:-full}
+    BAR_ITEMS=${BAR_ITEMS:-date clock volume battery network}
     CURSOR=${CURSOR:-Adwaita}
     CURSOR_SIZE=${CURSOR_SIZE:-24}
     XKB_LAYOUT=${XKB_LAYOUT:-us}
@@ -240,10 +245,32 @@ label_fallback() {
 
 label_bar() {
     case $1 in
-        full)    echo "Full" ;;
+        full)    echo "Full ($(bar_item_count) segments)" ;;
         minimal) echo "Clock only" ;;
         off)     echo "Disabled" ;;
         *)       echo "$1" ;;
+    esac
+}
+
+bar_item_count() {
+    local n=0 it
+    for it in $BAR_ITEMS; do
+        case " $BAR_ITEM_NAMES " in *" $it "*) n=$((n + 1)) ;; esac
+    done
+    echo "$n"
+}
+
+bar_item_desc() {
+    case $1 in
+        date)    echo "Date" ;;
+        clock)   echo "Time" ;;
+        volume)  echo "Volume / mute" ;;
+        battery) echo "Battery level" ;;
+        network) echo "Network link" ;;
+        load)    echo "1-minute load" ;;
+        disk)    echo "Free space in home" ;;
+        uptime)  echo "Time since boot" ;;
+        kernel)  echo "Kernel release" ;;
     esac
 }
 
@@ -343,13 +370,25 @@ cur() { [ "$1" = "$2" ] && printf '  ·  current'; }
 # --- Writing ---------------------------------------------------------------
 
 update() {
-    local key=$1 val=$2
+    local key=$1 val=$2 it new
     case $key in
         *[!A-Za-z0-9_]*) return 2 ;;
     esac
     case " $KEYS " in *" $key "*) ;; *) return 2 ;; esac
     [ "$key" = WALLPAPER_DIR ] && val=$(normalize_dir "$val")
     case $key in
+        BAR_ITEMS)
+            new=
+            for it in $val; do
+                case " $BAR_ITEM_NAMES " in
+                    *" $it "*) ;;
+                    *) errbox "Unknown bar item: $it"; return 1 ;;
+                esac
+                case " $new " in *" $it "*) continue ;; esac
+                new="${new:+$new }$it"
+            done
+            val=$new
+            ;;
         BAR_STATUS)
             case $val in full|minimal|off) ;;
                 *) errbox "Status bar must be full, minimal or off."; return 1 ;;
@@ -487,6 +526,29 @@ pick_bar() {
     return 0
 }
 
+pick_bar_items() {
+    local it sel new args=()
+    for it in $BAR_ITEM_NAMES; do
+        case " $BAR_ITEMS " in
+            *" $it "*) args+=("$it" "$(bar_item_desc "$it")" ON) ;;
+            *)         args+=("$it" "$(bar_item_desc "$it")" OFF) ;;
+        esac
+    done
+    sel=$(ui "Bar items" --checklist \
+        "Choose what the full bar shows.\nMinimal mode always shows the clock." \
+        20 78 10 "${args[@]}") || return 0
+    sel=${sel//\"/}
+    new=
+    for it in $BAR_ITEM_NAMES; do
+        case " $sel " in
+            *" $it "*) new="${new:+$new }$it" ;;
+        esac
+    done
+    update BAR_ITEMS "$new" || return 1
+    confirm "Restart the status bar now?" && apply_bar
+    return 0
+}
+
 pick_cursor() {
     local sel themes=() args=() t size
     while IFS= read -r t; do themes+=("$t"); done < <(list_cursor_themes)
@@ -612,11 +674,12 @@ main_menu() {
     while :; do
         choice=$(ui "Overview" --notags --menu \
             "X11 session settings — saved immediately and kept for future sessions." \
-            19 76 12 \
+            21 76 13 \
             "wallpaper" "$(printf '%-18s %s' 'Wallpaper mode' "$(label_mode "$WALLPAPER_MODE")")" \
             "fallback"  "$(printf '%-18s %s' 'Video fallback' "$(label_fallback "$VIDEO_FALLBACK_PREFERENCE")")" \
             "folder"    "$(printf '%-18s %s' 'Wallpaper folder' "$WALLPAPER_DIR")" \
             "bar"       "$(printf '%-18s %s' 'Status bar' "$(label_bar "$BAR_STATUS")")" \
+            "items"     "$(printf '%-18s %s' 'Bar items' "$BAR_ITEMS")" \
             "cursor"    "$(printf '%-18s %s' 'Cursor' "$CURSOR · ${CURSOR_SIZE} px")" \
             "keyboard"  "$(printf '%-18s %s' 'Keyboard' "$(label_layout "$XKB_LAYOUT") · $(label_options "$XKB_OPTIONS")")" \
             "audio"     "$(printf '%-18s %s' 'Audio at login' "$(label_onoff "$AUDIO")")" \
@@ -630,6 +693,7 @@ main_menu() {
             fallback)  pick_fallback ;;
             folder)    pick_wallpaper_dir ;;
             bar)       pick_bar ;;
+            items)     pick_bar_items ;;
             cursor)    pick_cursor ;;
             keyboard)  pick_keyboard ;;
             audio)     pick_audio ;;

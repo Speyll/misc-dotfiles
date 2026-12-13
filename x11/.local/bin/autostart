@@ -29,15 +29,10 @@ detach() {
 killall -q dunst redshift gammastep clipcatd openrgb lxqt-policykit-agent 2>/dev/null
 pkill -f '[x]winwrap' 2>/dev/null
 pkill -f '[m]pv -wid WID' 2>/dev/null
-pidfile="${XDG_CACHE_HOME:-$HOME/.cache}/dwm-status.pid"
-if [ -r "$pidfile" ]; then
-    pid=$(cat "$pidfile" 2>/dev/null)
-    case $pid in
-        ''|*[!0-9]*) ;;
-        *) kill -TERM "$pid" 2>/dev/null ;;
-    esac
-    rm -f "$pidfile"
-fi
+# The old status loop survives a logout (its xsetroot just fails), so kill it
+# explicitly: two loops alternate the bar text and make it flicker.
+pkill -f '^(/[^ ]*/)?(sh|dash|bash) [^ ]*/dwm-status$' 2>/dev/null
+rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/dwm-status.pid"
 sleep 0.5
 
 # 2. Secret service.

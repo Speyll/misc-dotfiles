@@ -63,12 +63,20 @@ backends.
 
 The dwm bar has three modes, stored as `BAR_STATUS`:
 
-- `full` — volume + clock
+- `full` — the segments enabled in `BAR_ITEMS`
 - `minimal` — clock only
 - `off` — no status text
 
-Volume and clock use Nerd Font glyphs (`Symbols Nerd Font`), and switching
-modes restarts the status loop cleanly so the bar does not flicker.
+`full` defaults to `date clock volume battery network`; `load`, `disk`,
+`uptime` and `kernel` are available as extras from *Settings → Bar items*.
+Date and clock have their own glyphs, and battery/network adapt their icon
+(charging, wifi/ethernet/off). Segments that do not apply are skipped, so a
+desktop without a battery simply shows nothing for it.
+
+Cost per two-second tick: one `date`, one volume query when enabled, and
+`/proc`/`/sys` reads for the rest; `df` runs once a minute. Glyphs come from
+`Symbols Nerd Font`; switching modes restarts the loop cleanly so the bar does
+not flicker.
 
 ## Dependencies
 
