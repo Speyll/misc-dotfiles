@@ -14,8 +14,9 @@
 
 set -u
 
-MAIN_URL="${MAIN_REPO_URL:-git@github.com:Speyll/dotfiles.git}"
-X11_URL="${X11_REPO_URL:-git@github.com:Speyll/misc-dotfiles.git}"
+# Both repos are public, so plain HTTPS cloning needs no keys or auth.
+MAIN_URL="${MAIN_REPO_URL:-https://github.com/Speyll/dotfiles.git}"
+X11_URL="${X11_REPO_URL:-https://github.com/Speyll/misc-dotfiles.git}"
 SUCKLESS_BASE="${SUCKLESS_BASE:-https://git.suckless.org}"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/x11-dotfiles"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/x11-dotfiles"

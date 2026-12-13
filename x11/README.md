@@ -40,8 +40,9 @@ checkouts stay cached, so the next `--build` is a fast `git pull`; combined
 with `--no-pull` you can rebuild the current checkout offline.
 
 It prefers local checkouts (`DOTFILES_DIR`, `X11_DOTFILES_DIR`, or the usual
-`~/Downloads/junk/git/...` paths), otherwise it clones both repos into
-`~/.cache/x11-dotfiles`. Backups land in `~/.local/state/x11-dotfiles`.
+`~/Downloads/junk/git/...` paths), otherwise it clones both public repos over
+HTTPS (no keys or auth) into `~/.cache/x11-dotfiles`. Backups land in
+`~/.local/state/x11-dotfiles`.
 
 ## Session settings
 
