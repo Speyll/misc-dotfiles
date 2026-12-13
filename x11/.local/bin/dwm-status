@@ -1,0 +1,67 @@
+#!/bin/sh
+# dwm-status — minimal status text for the dwm bar.
+#
+# dwm itself draws the bar; this loop only feeds it through `xsetroot -name`.
+# It is intentionally tiny: one process, one sleep, no polling helpers beyond
+# the volume command. Values come from the shared ~/.config/session.env.
+
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/session.env"
+[ -f "$CONFIG" ] && . "$CONFIG"
+
+BAR_STATUS=${BAR_STATUS:-full}
+[ "$BAR_STATUS" = off ] && exit 0
+command -v xsetroot >/dev/null 2>&1 || exit 0
+
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}"
+PIDFILE="$CACHE/dwm-status.pid"
+mkdir -p "$CACHE" 2>/dev/null
+printf '%s\n' "$$" > "$PIDFILE" 2>/dev/null
+cleanup() { rm -f "$PIDFILE"; }
+trap cleanup 0
+trap 'exit 0' 1 2 15
+
+_t() {
+    if command -v timeout >/dev/null 2>&1; then timeout 1 "$@"; else "$@"; fi
+}
+
+get_volume() {
+    if command -v pamixer >/dev/null 2>&1; then
+        pamixer --get-volume-human 2>/dev/null
+        return
+    fi
+    if command -v wpctl >/dev/null 2>&1; then
+        raw=$(_t wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null) || return
+        case $raw in *MUTED*) echo muted; return ;; esac
+        set -- $raw
+        [ -n "${2:-}" ] || return
+        awk -v v="$2" 'BEGIN { printf "%d%%\n", v * 100 }'
+        return
+    fi
+    if command -v amixer >/dev/null 2>&1; then
+        _t amixer get Master 2>/dev/null | awk '
+            /\[[0-9]+%\]/ {
+                if (match($0, /\[[0-9]+%\]/))
+                    printf "%s\n", substr($0, RSTART + 1, RLENGTH - 2)
+                exit
+            }'
+    fi
+}
+
+while :; do
+    clock=$(date '+%a %d %b  %H:%M')
+    case $BAR_STATUS in
+        minimal)
+            text="$clock"
+            ;;
+        *)
+            vol=$(get_volume)
+            if [ -n "$vol" ]; then
+                text="$vol  ·  $clock"
+            else
+                text="$clock"
+            fi
+            ;;
+    esac
+    xsetroot -name "  $text  "
+    sleep 2
+done

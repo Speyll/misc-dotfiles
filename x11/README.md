@@ -1,0 +1,81 @@
+# X11 (dwm) overlay
+
+A deliberately small X11 setup layered on top of the main
+[dotfiles](https://github.com/Speyll/dotfiles) repository. The main repo owns
+the shared pieces (`~/.config/session.env`, shell config, editor, fonts, ...).
+This directory only replaces the Wayland-specific session files with X11
+equivalents.
+
+## Layout
+
+| File | Purpose |
+| --- | --- |
+| `.xinitrc` | Starts dwm; applies cursor, keyboard and X resources from `session.env` |
+| `.Xresources` | Porcelain colours and Xft hints for X11 clients |
+| `.local/bin/autostart` | Post-login orchestration (keyring, polkit, services, wallpaper) |
+| `.local/bin/autostart-services` | Audio, notifications, clipboard history, night light, status bar |
+| `.local/bin/autostart-wallpaper` | Stills/video wallpaper engine (hsetroot + xwinwrap) |
+| `.local/bin/dwm-status` | Tiny `xsetroot -name` loop for the dwm bar |
+| `.local/bin/dmenu-desktop` | `.desktop` launcher for dmenu |
+| `.local/bin/speshell-settings` | X11 settings UI for `session.env` |
+| `.local/bin/x11-update` | Installs/updates this overlay plus the main dotfiles |
+| `Downloads/{dwm,st,dmenu}` | Vanilla sources with the Porcelain palette |
+
+## Install / update
+
+`x11-update` copies the main dotfiles first, then this overlay, and backs up
+every file it replaces. Nothing is deleted from `$HOME`.
+
+```sh
+x11-update --dry-run   # see what would change
+x11-update             # pull (cached clones) and apply
+x11-update --build     # apply, then fetch/build/install dwm, st and dmenu
+```
+
+`--build` is opt-in because it compiles and runs `make install` (via `sudo` or
+`doas`). It clones the latest upstream sources into `~/.cache/x11-dotfiles`,
+copies the overlay `config.def.h` into each tree, builds, installs to the
+suckless default prefix (`/usr/local/bin`), and runs `make clean`. The source
+checkouts stay cached, so the next `--build` is a fast `git pull`; combined
+with `--no-pull` you can rebuild the current checkout offline.
+
+It prefers local checkouts (`DOTFILES_DIR`, `X11_DOTFILES_DIR`, or the usual
+`~/Downloads/junk/git/...` paths), otherwise it clones both repos into
+`~/.cache/x11-dotfiles`. Backups land in `~/.local/state/x11-dotfiles`.
+
+## Session settings
+
+Settings live in the shared `~/.config/session.env`. Run:
+
+```sh
+speshell-settings
+```
+
+to change the wallpaper mode/folder, status bar, cursor, keyboard, audio,
+night light, network and Bluetooth. The wallpaper mode tokens still carry
+their historical names (`swaybg-random-online`, `mpvpaper-online`, ...) so the
+same file keeps working on the Wayland machine; on X11 they select the
+hsetroot/xwinwrap backends.
+
+The dwm bar has three modes, stored as `BAR_STATUS`:
+
+- `full` — volume + clock
+- `minimal` — clock only
+- `off` — no status text
+
+## Dependencies
+
+Core: `xorg`, `dwm`, `st`, `dmenu`, `hsetroot`, `dunst`, `clipcat`, `whiptail`,
+`rsync`.
+
+Optional: `xwinwrap` + `mpv` (video wallpapers), `redshift` or `gammastep`
+(night light), `pamixer`/`wireplumber` (volume), `gnome-keyring`,
+`lxqt-policykit-agent` (or another polkit agent), `openrgb`.
+
+Build the suckless tools after updating:
+
+```sh
+cd ~/Downloads/dwm   && sudo make clean install
+cd ~/Downloads/st    && sudo make clean install
+cd ~/Downloads/dmenu && sudo make clean install
+```

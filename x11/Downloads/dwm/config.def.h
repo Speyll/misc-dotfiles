@@ -9,16 +9,16 @@ static const int topbar             = 1;        /* 0 means bottom bar */
 static const char *fonts[]          = { "monospace:size=10" };
 static const char dmenufont[]       = "monospace:size=10";
 
-/* Gruvbox Dark Palette */
-static const char col_gruv_bg[]     = "#282828";
-static const char col_gruv_gray[]   = "#3c3836";
-static const char col_gruv_fg[]     = "#ebdbb2";
-static const char col_gruv_green[] = "#b8bb26";
+/* Porcelain — Balanced Dark */
+static const char col_porc_bg[]      = "#222329";
+static const char col_porc_surface[] = "#2b2c33";
+static const char col_porc_fg[]      = "#e8e8ee";
+static const char col_porc_accent[]  = "#88c9ce";
 
 static const char *colors[][3]      = {
     /*               fg             bg              border   */
-    [SchemeNorm] = { col_gruv_fg,   col_gruv_bg,    col_gruv_gray },
-    [SchemeSel]  = { col_gruv_bg,   col_gruv_green, col_gruv_green },
+    [SchemeNorm] = { col_porc_fg,   col_porc_bg,    col_porc_surface },
+    [SchemeSel]  = { col_porc_bg,   col_porc_accent, col_porc_accent },
 };
 
 /* tagging */

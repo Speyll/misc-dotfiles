@@ -21,7 +21,7 @@
     horizontal_padding = 12
     text_icon_padding = 10
     frame_width = 2
-    frame_color = "#3c3836"
+    frame_color = "#2b2c33"
     separator_color = frame
     sort = yes
 
@@ -45,19 +45,19 @@
     corner_radius = 0
 
 [urgency_low]
-    background = "#282828"
-    foreground = "#a89984"
-    frame_color = "#3c3836"
+    background = "#222329"
+    foreground = "#aeb0bd"
+    frame_color = "#393a45"
     timeout = 4
 
 [urgency_normal]
-    background = "#282828"
-    foreground = "#ebdbb2"
-    frame_color = "#b8bb26"
+    background = "#222329"
+    foreground = "#e8e8ee"
+    frame_color = "#88c9ce"
     timeout = 6
 
 [urgency_critical]
-    background = "#282828"
-    foreground = "#fb4934"
-    frame_color = "#fb4934"
+    background = "#222329"
+    foreground = "#e39aaa"
+    frame_color = "#e39aaa"
     timeout = 0

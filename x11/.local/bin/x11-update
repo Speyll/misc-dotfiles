@@ -1,0 +1,358 @@
+#!/bin/sh
+# x11-update — install/update an X11 (dwm) machine from both dotfiles repos.
+#
+# The X11 setup is a small overlay on top of the main dotfiles repo:
+#
+#   1. main dotfiles        -> $HOME
+#   2. misc-dotfiles/x11    -> $HOME   (wins on conflicts)
+#
+# Only files that exist in the repos are copied. Nothing is deleted from
+# $HOME, and every replaced file is first backed up, so local tweaks and
+# unrelated files survive. Use --dry-run first if you want to see the changes.
+#
+# Usage: x11-update [--dry-run] [--no-pull] [--main SRC] [--x11 SRC]
+
+set -u
+
+MAIN_URL="${MAIN_REPO_URL:-git@github.com:Speyll/dotfiles.git}"
+X11_URL="${X11_REPO_URL:-git@github.com:Speyll/misc-dotfiles.git}"
+SUCKLESS_BASE="${SUCKLESS_BASE:-https://git.suckless.org}"
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/x11-dotfiles"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/x11-dotfiles"
+BACKUP="$STATE/backup-$(date +%Y%m%d-%H%M%S)"
+
+DRY=0
+PULL=1
+BUILD=0
+SUDO_CMD="${SUDO:-}"
+MAIN_SRC="${DOTFILES_DIR:-}"
+X11_SRC="${X11_DOTFILES_DIR:-}"
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'x11-update: %s\n' "$*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+usage() {
+    cat <<EOF
+x11-update — install/update the X11 (dwm) session from both dotfiles repos.
+
+The X11 repo is layered on top of the main dotfiles repo, so the main files
+are copied first and the X11 overlay second. Existing files are backed up;
+nothing is deleted from \$HOME.
+
+Usage: x11-update [options]
+
+  --dry-run        show what would change without touching anything
+  --no-pull        use local/cached checkouts without running git pull
+  --build          also fetch, build and install dwm, st and dmenu using the
+                   overlay configs (make install needs sudo/doas)
+  --main SRC       main dotfiles checkout or git URL
+  --x11 SRC        X11 overlay checkout (repo root or its x11/ directory) or URL
+  -h, --help       this text
+
+Environment:
+  DOTFILES_DIR, X11_DOTFILES_DIR  prefer these local checkouts
+  MAIN_REPO_URL, X11_REPO_URL     override the clone URLs
+  SUCKLESS_BASE                   upstream base (default https://git.suckless.org)
+  SUDO                            command used for make install (default sudo/doas)
+  XDG_CACHE_HOME, XDG_STATE_HOME  clone cache and backups
+
+Backups: $STATE
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        --dry-run) DRY=1 ;;
+        --no-pull) PULL=0 ;;
+        --build) BUILD=1 ;;
+        --main)
+            shift
+            [ $# -gt 0 ] || die "--main needs a path or URL"
+            MAIN_SRC=$1
+            ;;
+        --x11)
+            shift
+            [ $# -gt 0 ] || die "--x11 needs a path or URL"
+            X11_SRC=$1
+            ;;
+        -h|--help) usage; exit 0 ;;
+        *) die "unknown option: $1 (try --help)" ;;
+    esac
+    shift
+done
+
+# If the script lives inside a checkout of the X11 repo, use that checkout.
+if [ -z "$X11_SRC" ]; then
+    script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P) || script_dir=
+    if [ -n "$script_dir" ]; then
+        repo_root=$(CDPATH= cd -- "$script_dir/../../.." 2>/dev/null && pwd -P) || repo_root=
+        if [ -n "$repo_root" ] && [ -d "$repo_root/.git" ] &&
+            [ -d "$repo_root/Downloads/dwm" ]; then
+            X11_SRC=$repo_root
+        fi
+    fi
+fi
+
+# Fall back to the usual local checkout before cloning.
+if [ -z "$MAIN_SRC" ] && [ -d "$HOME/Downloads/junk/git/dotfiles/.git" ]; then
+    MAIN_SRC="$HOME/Downloads/junk/git/dotfiles"
+fi
+if [ -z "$X11_SRC" ] && [ -d "$HOME/Downloads/junk/git/misc-dotfiles/x11/Downloads/dwm" ]; then
+    X11_SRC="$HOME/Downloads/junk/git/misc-dotfiles/x11"
+fi
+
+is_url() {
+    case $1 in
+        *://*|git@*) return 0 ;;
+    esac
+    return 1
+}
+
+# fetch_repo URL DEST — clone once, then fast-forward.
+fetch_repo() {
+    url=$1
+    dest=$2
+    if [ -d "$dest/.git" ]; then
+        [ "$PULL" -eq 1 ] || return 0
+        say "Updating $dest..."
+        git -C "$dest" pull --ff-only ||
+            die "could not update $dest (resolve the checkout, or rerun with --no-pull)"
+    else
+        [ ! -e "$dest" ] || die "cache path exists but is not a git checkout: $dest"
+        say "Cloning $url..."
+        mkdir -p "${dest%/*}" || die "could not create ${dest%/*}"
+        git clone --depth 1 "$url" "$dest" || die "could not clone $url"
+    fi
+}
+
+# --- Resolve both sources --------------------------------------------------
+
+if [ -n "$MAIN_SRC" ]; then
+    if is_url "$MAIN_SRC"; then
+        fetch_repo "$MAIN_SRC" "$CACHE/dotfiles"
+        MAIN_DIR="$CACHE/dotfiles"
+    else
+        MAIN_DIR=$MAIN_SRC
+    fi
+else
+    fetch_repo "$MAIN_URL" "$CACHE/dotfiles"
+    MAIN_DIR="$CACHE/dotfiles"
+fi
+
+if [ -n "$X11_SRC" ]; then
+    if is_url "$X11_SRC"; then
+        fetch_repo "$X11_SRC" "$CACHE/misc-dotfiles"
+        X11_DIR="$CACHE/misc-dotfiles/x11"
+    else
+        X11_DIR=$X11_SRC
+    fi
+else
+    fetch_repo "$X11_URL" "$CACHE/misc-dotfiles"
+    X11_DIR="$CACHE/misc-dotfiles/x11"
+fi
+
+# Accept either the misc-dotfiles root or its x11/ directory.
+[ -d "$X11_DIR/x11/Downloads/dwm" ] && X11_DIR="$X11_DIR/x11"
+
+[ -d "$MAIN_DIR/.config" ] || die "not a main dotfiles checkout: $MAIN_DIR"
+[ -d "$X11_DIR/Downloads/dwm" ] || die "x11 overlay not found: $X11_DIR"
+
+main_real=$(CDPATH= cd -- "$MAIN_DIR" && pwd -P) || die "cannot read $MAIN_DIR"
+x11_real=$(CDPATH= cd -- "$X11_DIR" && pwd -P) || die "cannot read $X11_DIR"
+home_real=$(CDPATH= cd -- "$HOME" && pwd -P) || die "cannot read $HOME"
+[ "$main_real" != "$home_real" ] || die "refusing to sync a repo over itself"
+[ "$x11_real" != "$home_real" ] || die "refusing to sync a repo over itself"
+MAIN_DIR=$main_real
+X11_DIR=$x11_real
+
+have rsync || die "rsync is required"
+
+# --- Sync ------------------------------------------------------------------
+
+# Keep the repos' own metadata out of $HOME. README/LICENSE are repository
+# documents, not home-directory files. session.env is user state (the settings
+# UI writes it), so it is handled separately below instead of being clobbered.
+RSYNC_OPTS="-a --itemize-changes"
+EXCLUDES="--exclude=.git/ --exclude=/README.md --exclude=/LICENSE --exclude=/.gitignore --exclude=/.config/session.env"
+
+sync_tree() {
+    src=$1
+    label=$2
+    say "Syncing $label -> $HOME"
+    # shellcheck disable=SC2086
+    if [ "$DRY" -eq 1 ]; then
+        rsync $RSYNC_OPTS --dry-run $EXCLUDES "$src/" "$HOME/" ||
+            die "rsync dry-run failed for $label"
+        return 0
+    fi
+    mkdir -p "$BACKUP" || die "could not create $BACKUP"
+    # shellcheck disable=SC2086
+    rsync $RSYNC_OPTS --backup --backup-dir="$BACKUP" $EXCLUDES "$src/" "$HOME/" ||
+        die "rsync failed for $label"
+}
+
+sync_tree "$MAIN_DIR" "main dotfiles"
+
+# session.env is the settings UI's state file, not a static dotfile. Preserve
+# the user's values across updates, but pick up keys the repo added since the
+# last update.
+install_session_env() {
+    src="$MAIN_DIR/.config/session.env"
+    dest="$HOME/.config/session.env"
+    [ -f "$src" ] || return 0
+
+    if [ ! -f "$dest" ]; then
+        if [ "$DRY" -eq 1 ]; then
+            say "Would install the default session.env"
+            return 0
+        fi
+        mkdir -p "$HOME/.config" || die "could not create $HOME/.config"
+        cp -p "$src" "$dest" || die "could not install $dest"
+        say "Installed the default session.env."
+        return 0
+    fi
+
+    if [ "$DRY" -eq 1 ]; then
+        say "Would preserve the existing session.env"
+        return 0
+    fi
+
+    missing=$(awk '
+        NR == FNR {
+            if ($0 ~ /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/) {
+                k = $0
+                sub(/[[:space:]]*=.*/, "", k)
+                gsub(/^[[:space:]]+/, "", k)
+                have[k] = 1
+            }
+            next
+        }
+        $0 ~ /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/ {
+            k = $0
+            sub(/[[:space:]]*=.*/, "", k)
+            gsub(/^[[:space:]]+/, "", k)
+            if (!(k in have)) print
+        }
+    ' "$dest" "$src")
+
+    if [ -z "$missing" ]; then
+        say "Kept the existing session.env."
+        return 0
+    fi
+
+    mkdir -p "$BACKUP/.config" || die "could not create $BACKUP/.config"
+    cp -p "$dest" "$BACKUP/.config/session.env" ||
+        die "could not back up $dest"
+    {
+        printf '\n# Added by x11-update from the main dotfiles defaults.\n'
+        printf '%s\n' "$missing"
+    } >> "$dest" || die "could not update $dest"
+    say "Kept the existing session.env and added new default key(s)."
+}
+
+install_session_env
+sync_tree "$X11_DIR" "x11 overlay"
+
+if [ "$DRY" -eq 1 ]; then
+    if [ -f "$HOME/.config/autostart.env" ]; then
+        say ""
+        say "Note: ~/.config/autostart.env is no longer read; settings live in session.env."
+    fi
+    if [ "$BUILD" -eq 1 ]; then
+        say ""
+        say "Would build: dwm st dmenu"
+        say "  sources: $CACHE/suckless"
+        say "  configs: $X11_DIR/Downloads"
+    fi
+    say ""
+    say "Dry run only. Re-run without --dry-run to apply."
+    exit 0
+fi
+
+run_root() {
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+    elif [ -n "$SUDO_CMD" ]; then
+        # shellcheck disable=SC2086
+        $SUDO_CMD "$@"
+    elif have sudo; then
+        sudo "$@"
+    elif have doas; then
+        doas "$@"
+    else
+        die "make install needs root; install sudo/doas or run as root"
+    fi
+}
+
+build_tool() {
+    tool=$1
+    src="$CACHE/suckless/$tool"
+    cfg="$X11_DIR/Downloads/$tool/config.def.h"
+    [ -f "$cfg" ] || die "missing overlay config: $cfg"
+
+    if [ -d "$src/.git" ]; then
+        if [ "$PULL" -eq 1 ]; then
+            say "Updating $tool sources..."
+            git -C "$src" pull --ff-only || die "could not update $tool sources"
+        fi
+    else
+        say "Cloning $tool from $SUCKLESS_BASE/$tool..."
+        mkdir -p "$CACHE/suckless" || die "could not create $CACHE/suckless"
+        git clone --depth 1 "$SUCKLESS_BASE/$tool" "$src" ||
+            die "could not clone $tool"
+    fi
+
+    [ -f "$src/config.mk" ] || die "$tool checkout looks wrong: $src"
+    say "Building $tool..."
+    (
+        cd "$src" || exit 1
+        make clean >/dev/null 2>&1 || true
+        cp -f "$cfg" config.h || exit 1
+        make || exit 1
+    ) || die "$tool build failed (sources kept in $src)"
+
+    run_root make -C "$src" install ||
+        die "$tool install failed (sources kept in $src)"
+    make -C "$src" clean >/dev/null 2>&1 || true
+    say "$tool installed."
+}
+
+build_suckless() {
+    have git || die "git is required for --build"
+    have make || die "make is required for --build"
+    if ! have cc && ! have gcc && ! have clang; then
+        die "a C compiler (cc/gcc/clang) is required for --build"
+    fi
+    for tool in dwm st dmenu; do
+        build_tool "$tool"
+    done
+    say ""
+    say "Installed to the suckless default prefix (/usr/local/bin). Restart dwm to use them."
+}
+
+if [ "$BUILD" -eq 1 ]; then
+    build_suckless
+fi
+
+# A fresh overlay is useless if the scripts are not executable (e.g. after a
+# manual copy that dropped the mode).
+for f in \
+    "$HOME/.local/bin/autostart" \
+    "$HOME/.local/bin/autostart-services" \
+    "$HOME/.local/bin/autostart-wallpaper" \
+    "$HOME/.local/bin/dmenu-desktop" \
+    "$HOME/.local/bin/dwm-status" \
+    "$HOME/.local/bin/speshell-settings" \
+    "$HOME/.local/bin/x11-update"; do
+    [ -f "$f" ] && chmod +x "$f" 2>/dev/null
+done
+
+if [ -f "$HOME/.config/autostart.env" ]; then
+    say ""
+    say "Note: ~/.config/autostart.env is no longer read; settings live in session.env."
+fi
+
+say ""
+say "Done. Backups: $BACKUP"
+say "Log out and back in (or restart X) to apply session changes."

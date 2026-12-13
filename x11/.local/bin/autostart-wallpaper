@@ -1,6 +1,6 @@
 #!/bin/sh
 
-CONFIG="$HOME/.config/autostart.env"
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/session.env"
 [ -f "$CONFIG" ] && . "$CONFIG"
 
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/autostart-wallpaper"
@@ -16,18 +16,24 @@ CACHE_VWALL="$CACHE_DIR/vert_wall.jpg"
 CACHE_VID_LANDSCAPE="$CACHE_DIR/landscape_vid.mp4"
 CACHE_VID_PORTRAIT="$CACHE_DIR/portrait_vid.mp4"
 
+LOG="${LOG:-${XDG_CACHE_HOME:-$HOME/.cache}/autostart.log}"
 LOG_TARGET="${LOG:-/dev/null}"
 VIDEO_FALLBACK_PREFERENCE="${VIDEO_FALLBACK_PREFERENCE:-still}"
+WALLPAPER_MODE="${WALLPAPER_MODE:-${MODE:-swaybg-local}}"
 
-DWALL="${DWALL:-${WALL_LANDSCAPE:-}}"
-DVWALL="${DVWALL:-${WALL_PORTRAIT:-$DWALL}}"
-P_WALL="${P_WALL:-${ONLINE_WALL_LANDSCAPE:-}}"
-P_VWALL="${P_VWALL:-${ONLINE_WALL_PORTRAIT:-}}"
-P_VID="${P_VID:-${ONLINE_VID_LANDSCAPE:-}}"
-P_VVID="${P_VVID:-${ONLINE_VID_PORTRAIT:-}}"
-
-WALL_DIR="${WALL_DIR:-${XDG_PICTURES_DIR:-$HOME/Pictures}/walls}"
+WALL_DIR="${WALLPAPER_DIR:-${XDG_PICTURES_DIR:-$HOME/Pictures}/walls}"
+case $WALL_DIR in
+    '~')   WALL_DIR="$HOME" ;;
+    '~/'*) WALL_DIR="$HOME/${WALL_DIR#'~/'}" ;;
+esac
 [ -d "$WALL_DIR" ] || [ ! -d "$HOME/pictures/walls" ] || WALL_DIR="$HOME/pictures/walls"
+
+DWALL="${DWALL:-${WALL_LANDSCAPE:-$WALL_DIR/wall}}"
+DVWALL="${DVWALL:-${WALL_PORTRAIT:-$WALL_DIR/portrait_wall}}"
+P_WALL="${P_WALL:-${ONLINE_WALL_LANDSCAPE:-https://speyll.github.io/moire/feeds/landscape.txt}}"
+P_VWALL="${P_VWALL:-${ONLINE_WALL_PORTRAIT:-https://speyll.github.io/moire/feeds/portrait.txt}}"
+P_VID="${P_VID:-${ONLINE_VID_LANDSCAPE:-https://speyll.github.io/moire/feeds/animated/landscape.txt}}"
+P_VVID="${P_VVID:-${ONLINE_VID_PORTRAIT:-https://speyll.github.io/moire/feeds/animated/portrait.txt}}"
 
 log() {
     [ -n "$LOG" ] || return 0
@@ -78,7 +84,9 @@ get_orient() {
 
 fetch_url() {
     [ -n "$1" ] || return 0
-    curl --connect-timeout 3 --max-time 6 -fsSL "$1" 2>/dev/null | shuf -n1 | tr -d '\r\n'
+    curl --connect-timeout 3 --max-time 6 -fsSL "$1" 2>/dev/null \
+        | awk 'NF { sub(/\r$/, ""); print }' \
+        | shuf -n1 | tr -d '\r\n'
 }
 
 fetch_video_url() {
@@ -370,19 +378,6 @@ $outputs
 EOF_OUTPUTS
 }
 
-apply_theme_auto() {
-    [ "$THEME_MODE" = auto ] || return 0
-    [ -s "$1" ] || return 0
-    command -v flavours >/dev/null 2>&1 || return 0
-    flavours generate dark "$1" && flavours apply generated >/dev/null 2>&1
-}
-
-apply_theme_fixed() {
-    [ "$THEME_MODE" = fixed ] || return 0
-    command -v flavours >/dev/null 2>&1 || return 0
-    flavours apply "$THEME_NAME" >/dev/null 2>&1
-}
-
 download_image() {
     url="$1"; destination="$2"; temporary="$destination.part.$$"
     [ -n "$url" ] || return 1
@@ -497,25 +492,15 @@ if [ "$#" -gt 0 ]; then
         MANUAL_WALL="$CACHE_DIR/manual.$extension"
         [ "$TARGET" = "$MANUAL_WALL" ] || cp -f "$TARGET" "$MANUAL_WALL" || exit 1
         apply_hsetroot "$MANUAL_WALL" "$MANUAL_WALL" "$MONITOR" || exit 1
-        apply_theme_auto "$MANUAL_WALL" &
-        track_bg $!
     fi
     exit 0
 fi
 
-# --- Fixed theme is independent of wallpaper mode ---
-if [ "$THEME_MODE" = fixed ] && command -v flavours >/dev/null 2>&1; then
-    flavours apply "$THEME_NAME" >/dev/null 2>&1 &
-    track_bg $!
-fi
-
 # --- Full session startup ---
-case "$MODE" in
+case "$WALLPAPER_MODE" in
     *random-online)
         if [ -s "$DWALL" ]; then
             apply_hsetroot "$DWALL" "${DVWALL:-$DWALL}"
-            apply_theme_auto "$DWALL" &
-            track_bg $!
         fi
         (
             landscape_url=$(fetch_url "$P_WALL")
@@ -535,7 +520,6 @@ case "$MODE" in
                     [ ! -s "$CACHE_VWALL" ] || portrait_image="$CACHE_VWALL"
                     clean_wallpaper
                     apply_hsetroot "$CACHE_WALL" "$portrait_image"
-                    apply_theme_auto "$CACHE_WALL"
                 fi
             fi
         ) >/dev/null 2>&1 &
@@ -543,24 +527,20 @@ case "$MODE" in
         ;;
 
     *random)
-        landscape=$(find "$WALL_DIR" -maxdepth 1 -type f ! -name 'vert-*' \
-            \( -name '*.jpg' -o -name '*.jpeg' -o -name '*.png' -o -name '*.webp' \) \
+        landscape=$(find "$WALL_DIR" -maxdepth 1 -type f ! -iname 'vert-*' \
+            \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) \
             2>/dev/null | shuf -n1)
-        portrait=$(find "$WALL_DIR" -maxdepth 1 -type f -name 'vert-*' \
-            \( -name '*.jpg' -o -name '*.jpeg' -o -name '*.png' -o -name '*.webp' \) \
+        portrait=$(find "$WALL_DIR" -maxdepth 1 -type f -iname 'vert-*' \
+            \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) \
             2>/dev/null | shuf -n1)
         landscape="${landscape:-$DWALL}"
         portrait="${portrait:-${DVWALL:-$landscape}}"
         apply_hsetroot "$landscape" "$portrait"
-        apply_theme_auto "$landscape" &
-        track_bg $!
         ;;
 
     *mpv-online|*mpvpaper-online)
         if [ -s "$DWALL" ]; then
             apply_hsetroot "$DWALL" "${DVWALL:-$DWALL}"
-            apply_theme_auto "$DWALL" &
-            track_bg $!
         fi
         (
             landscape_video=""; portrait_video=""
@@ -601,7 +581,5 @@ case "$MODE" in
 
     *)
         apply_hsetroot "$DWALL" "${DVWALL:-$DWALL}"
-        apply_theme_auto "$DWALL" &
-        track_bg $!
         ;;
 esac

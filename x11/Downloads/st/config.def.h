@@ -96,32 +96,32 @@ unsigned int tabspaces = 8;
 /* Terminal colors (16 first used in escape sequence) */
 static const char *colorname[] = {
     /* 8 normal colors */
-    "#282828", /* black   */
-    "#cc241d", /* red     */
-    "#98971a", /* green   */
-    "#d79921", /* yellow  */
-    "#458588", /* blue    */
-    "#b16286", /* magenta */
-    "#689d6a", /* cyan    */
-    "#a89984", /* white   */
+    "#222329", /* black   */
+    "#e39aaa", /* red     */
+    "#9ac8a8", /* green   */
+    "#e3c77f", /* yellow  */
+    "#9abce3", /* blue    */
+    "#bba8e3", /* magenta */
+    "#88c9ce", /* cyan    */
+    "#e8e8ee", /* white   */
 
     /* 8 bright colors */
-    "#928374", /* black   */
-    "#fb4934", /* red     */
-    "#b8bb26", /* green   */
-    "#fabd2f", /* yellow  */
-    "#83a598", /* blue    */
-    "#d3869b", /* magenta */
-    "#8ec07c", /* cyan    */
-    "#ebdbb2", /* white   */
+    "#7d7f8b", /* black   */
+    "#e39aaa", /* red     */
+    "#9ac8a8", /* green   */
+    "#e3c77f", /* yellow  */
+    "#9abce3", /* blue    */
+    "#bba8e3", /* magenta */
+    "#88c9ce", /* cyan    */
+    "#fafafd", /* white   */
 
     [255] = 0,
 
     /* more colors can be added after 255 to use with DefaultXX */
-    "#ebdbb2", /* 256: cursor color */
-    "#282828", /* 257: reverse cursor color */
-    "#ebdbb2", /* 258: default foreground color */
-    "#282828", /* 259: default background color */
+    "#88c9ce", /* 256: cursor color */
+    "#222329", /* 257: reverse cursor color */
+    "#e8e8ee", /* 258: default foreground color */
+    "#222329", /* 259: default background color */
 };
 
 

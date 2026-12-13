@@ -1,59 +1,94 @@
 #!/bin/sh
+# X11 (dwm) autostart.
+#
+# This is the X11 counterpart of the main dotfiles' autostart script. It is
+# deliberately small: the shared ~/.config/session.env still owns every
+# user-facing choice, and this file only wires X11 services around it.
 
-CONFIG="$HOME/.config/autostart.env"
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/session.env"
 [ -f "$CONFIG" ] && . "$CONFIG"
 
-# Safe log fallback if $LOG is not defined in env
-LOG="${LOG:-$HOME/.cache/autostart.log}"
+LOG="${LOG:-${XDG_CACHE_HOME:-$HOME/.cache}/autostart.log}"
+export LOG
+mkdir -p "${LOG%/*}" 2>/dev/null
+
 exec >> "$LOG" 2>&1
-echo "=== Autostart: $(date) ==="
+echo "=== X11 autostart: $(date) ==="
 
-# 1. Cleanup old instances
-killall -q flavours mpvpaper feh dunst redshift clipcatd openrgb sunshine lxqt-policykit-agent
-sleep 1
+have() { command -v "$1" >/dev/null 2>&1; }
+detach() {
+    if have setsid; then
+        setsid "$@" >/dev/null 2>&1 &
+    else
+        nohup "$@" >/dev/null 2>&1 &
+    fi
+}
 
-# 2. Environment & Auth
-if command -v gnome-keyring-daemon >/dev/null 2>&1; then
+# 1. Clean previous session daemons. Never touch dwm itself, and never kill a
+# plain mpv — only the wallpaper instance that xwinwrap owns.
+killall -q dunst redshift gammastep clipcatd openrgb lxqt-policykit-agent 2>/dev/null
+pkill -f '[x]winwrap' 2>/dev/null
+pkill -f '[m]pv -wid WID' 2>/dev/null
+pidfile="${XDG_CACHE_HOME:-$HOME/.cache}/dwm-status.pid"
+if [ -r "$pidfile" ]; then
+    pid=$(cat "$pidfile" 2>/dev/null)
+    case $pid in
+        ''|*[!0-9]*) ;;
+        *) kill -TERM "$pid" 2>/dev/null ;;
+    esac
+    rm -f "$pidfile"
+fi
+sleep 0.5
+
+# 2. Secret service.
+if have gnome-keyring-daemon; then
     eval "$(gnome-keyring-daemon --start --components=secrets)"
 fi
 
-# Polkit Agent Handoff
-if ! pgrep -f "(pol|policy)kit.*agent" >/dev/null; then
-    # 1. Direct binary execution for LXQt (no native systemd unit)
-    if command -v lxqt-policykit-agent >/dev/null 2>&1; then
-        lxqt-policykit-agent &
-
-    # 2. Systemd path for agents that ship unit files
-    elif [ -d /run/systemd/system ]; then
-        systemctl --user start hyprpolkitagent.service 2>/dev/null || \
-        systemctl --user start plasma-polkit-agent.service 2>/dev/null || \
-        systemctl --user start polkit-gnome-authentication-agent-1.service 2>/dev/null
-
-    # 3. Non-systemd fallback path
-    else
-        for agent in \
-            /usr/libexec/hyprpolkitagent \
-            /usr/lib/polkit-kde-authentication-agent-1 \
-            /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 \
-            /usr/libexec/polkit-gnome-authentication-agent-1; do
-            if [ -f "$agent" ]; then
-                "$agent" &
+# 3. Polkit agent handoff. Try the systemd units first, then fall back to a
+# plain binary (a systemd machine may still only have lxqt installed).
+if ! pgrep -f "(pol|policy)kit.*agent" >/dev/null 2>&1; then
+    started=0
+    if [ -d /run/systemd/system ] && have systemctl; then
+        for unit in \
+            hyprpolkitagent \
+            plasma-polkit-agent \
+            polkit-gnome-authentication-agent-1; do
+            if systemctl --user start "$unit.service" 2>/dev/null; then
+                started=1
                 break
             fi
         done
     fi
+    if [ "$started" -eq 0 ]; then
+        if have lxqt-policykit-agent; then
+            lxqt-policykit-agent &
+        else
+            for agent in \
+                /usr/libexec/hyprpolkitagent \
+                /usr/lib/hyprpolkitagent/hyprpolkitagent \
+                /usr/lib/polkit-kde-authentication-agent-1 \
+                /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 \
+                /usr/libexec/polkit-gnome-authentication-agent-1; do
+                [ -x "$agent" ] && { "$agent" & break; }
+            done
+        fi
+    fi
 fi
 
-# 3. Interface & Non-blocking D-Bus update
-gsettings set org.gnome.desktop.interface cursor-theme "${CURSOR:-Adwaita}" 2>/dev/null
-gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' 2>/dev/null
+# 4. Interface settings.
+if have gsettings; then
+    gsettings set org.gnome.desktop.interface cursor-theme "${CURSOR:-Adwaita}" 2>/dev/null
+    gsettings set org.gnome.desktop.interface cursor-size "${CURSOR_SIZE:-24}" 2>/dev/null
+    gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' 2>/dev/null
+fi
 
-# Import X11 environment into DBus in the background so it cannot block script execution
-(dbus-update-activation-environment --systemd DISPLAY XAUTHORITY 2>/dev/null) &
+# 5. Make DISPLAY visible to D-Bus/systemd-activated apps (never block here).
+if have dbus-update-activation-environment; then
+    dbus-update-activation-environment --systemd DISPLAY XAUTHORITY 2>/dev/null ||
+        dbus-update-activation-environment DISPLAY XAUTHORITY 2>/dev/null
+fi
 
-# 4. Launch Services & Wallpaper FIRST
-[ -x "$HOME/.local/bin/autostart-services" ] && "$HOME/.local/bin/autostart-services" &
-[ -x "$HOME/.local/bin/autostart-wallpaper" ] && "$HOME/.local/bin/autostart-wallpaper" &
-
-# 5. Delayed Tasks
-[ "$UPDATE_SCAN" = "true" ] && (sleep 10; "$HOME/.local/bin/updtscan") &
+# 6. Services and wallpaper.
+[ -x "$HOME/.local/bin/autostart-services" ] && detach "$HOME/.local/bin/autostart-services"
+[ -x "$HOME/.local/bin/autostart-wallpaper" ] && detach "$HOME/.local/bin/autostart-wallpaper"

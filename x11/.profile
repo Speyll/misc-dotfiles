@@ -69,5 +69,4 @@ export MESA_SHADER_CACHE_MAX_SIZE=100G
 export QT_QPA_PLATFORMTHEME=qt6ct
 export QT_QPA_PLATFORMTHEME_QT6=qt6ct
 export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
-export XCURSOR_THEME=Kaela-Kovalskia-v2
-export XCURSOR_SIZE=24
+# Cursor theme/size and keyboard live in ~/.config/session.env (see .xinitrc).
