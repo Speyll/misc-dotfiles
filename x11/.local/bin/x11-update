@@ -88,8 +88,8 @@ if [ -z "$X11_SRC" ]; then
     if [ -n "$script_dir" ]; then
         repo_root=$(CDPATH= cd -- "$script_dir/../../.." 2>/dev/null && pwd -P) || repo_root=
         if [ -n "$repo_root" ] && [ -d "$repo_root/.git" ] &&
-            [ -d "$repo_root/Downloads/dwm" ]; then
-            X11_SRC=$repo_root
+            [ -d "$repo_root/x11/Downloads/dwm" ]; then
+            X11_SRC=$repo_root/x11
         fi
     fi
 fi
