@@ -8,6 +8,8 @@ $HOME/.local/share/applications
 $HOME/.local/share/flatpak/exports/share/applications
 "
 
+TERM_CMD=${TERMINAL:-st}
+
 # Build the list from the English Name= lines only (localized names would
 # otherwise duplicate every entry).
 choice=$(
@@ -25,8 +27,35 @@ choice=$(
 file=$(
     # shellcheck disable=SC2086
     find $APP_DIRS -name '*.desktop' -type f -print0 2>/dev/null |
-        xargs -0 grep -l -F -m1 -- "Name=$choice" 2>/dev/null |
+        xargs -0 grep -l -x -F -m1 -- "Name=$choice" 2>/dev/null |
         head -n1
 )
 
-[ -n "$file" ] && gio launch "$file"
+[ -n "$file" ] || exit 0
+
+# Terminal=true entries (nvim, htop, ...) must be wrapped in a terminal;
+# gio/D-Bus would otherwise start them with no tty at all.
+exec_line=$(sed -n 's/^Exec=//p' "$file" | head -n1)
+needs_term=$(sed -n 's/^Terminal=//p' "$file" | head -n1)
+# Drop the desktop-entry field codes (%f, %U, ...) — dmenu supplies no files.
+exec_line=$(printf '%s\n' "$exec_line" | sed 's/%[fFuUdDnNickvm]//g; s/%%/%/g')
+
+if [ "$needs_term" = true ] && [ -n "$exec_line" ]; then
+    command -v "$TERM_CMD" >/dev/null 2>&1 || TERM_CMD=st
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$TERM_CMD" -e sh -c "$exec_line" >/dev/null 2>&1 &
+    else
+        "$TERM_CMD" -e sh -c "$exec_line" >/dev/null 2>&1 &
+    fi
+    exit 0
+fi
+
+if command -v gio >/dev/null 2>&1; then
+    gio launch "$file" >/dev/null 2>&1 &
+elif [ -n "$exec_line" ]; then
+    if command -v setsid >/dev/null 2>&1; then
+        setsid sh -c "$exec_line" >/dev/null 2>&1 &
+    else
+        sh -c "$exec_line" >/dev/null 2>&1 &
+    fi
+fi

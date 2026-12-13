@@ -15,10 +15,35 @@ command -v xsetroot >/dev/null 2>&1 || exit 0
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}"
 PIDFILE="$CACHE/dwm-status.pid"
 mkdir -p "$CACHE" 2>/dev/null
+
+# Another live instance owns the bar already: leave it alone instead of
+# alternating between two xsetroot -name writers (which flickers).
+if [ -r "$PIDFILE" ]; then
+    existing=$(cat "$PIDFILE" 2>/dev/null)
+    case $existing in
+        ''|*[!0-9]*) ;;
+        *)
+            if [ "$existing" != "$$" ] && kill -0 "$existing" 2>/dev/null; then
+                exit 0
+            fi
+            ;;
+    esac
+fi
+
 printf '%s\n' "$$" > "$PIDFILE" 2>/dev/null
-cleanup() { rm -f "$PIDFILE"; }
+cleanup() {
+    # Only remove the pidfile if it is still ours; a restarted instance may
+    # have written its own pid in the meantime.
+    [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] && rm -f "$PIDFILE"
+}
 trap cleanup 0
 trap 'exit 0' 1 2 15
+
+# Nerd Font glyphs (Symbols Nerd Font), written as bytes so no locale or
+# $'\u' bashism is involved.
+ICON_VOL=$(printf '\357\200\250')   # U+F028 volume
+ICON_MUTE=$(printf '\357\200\246')  # U+F026 volume mute
+ICON_CLOCK=$(printf '\357\200\227') # U+F017 clock
 
 _t() {
     if command -v timeout >/dev/null 2>&1; then timeout 1 "$@"; else "$@"; fi
@@ -51,15 +76,16 @@ while :; do
     clock=$(date '+%a %d %b  %H:%M')
     case $BAR_STATUS in
         minimal)
-            text="$clock"
+            text="$ICON_CLOCK $clock"
             ;;
         *)
             vol=$(get_volume)
-            if [ -n "$vol" ]; then
-                text="$vol  ·  $clock"
-            else
-                text="$clock"
-            fi
+            case $vol in
+                '')      level="$ICON_VOL" ;;
+                *muted*) level="$ICON_MUTE" ;;
+                *)       level="$ICON_VOL $vol" ;;
+            esac
+            text="$level  ·  $ICON_CLOCK $clock"
             ;;
     esac
     xsetroot -name "  $text  "

@@ -19,6 +19,7 @@ equivalents.
 | `.local/bin/dmenu-desktop` | `.desktop` launcher for dmenu |
 | `.local/bin/speshell-settings` | X11 settings UI for `session.env` |
 | `.local/bin/x11-update` | Installs/updates this overlay plus the main dotfiles |
+| `.local/share/applications/speshell-settings.desktop` | X11 launcher entry (opens the UI in a terminal) |
 | `Downloads/{dwm,st,dmenu}` | Vanilla sources with the Porcelain palette |
 
 ## Install / update
@@ -53,10 +54,12 @@ speshell-settings
 ```
 
 to change the wallpaper mode/folder, status bar, cursor, keyboard, audio,
-night light, network and Bluetooth. The wallpaper mode tokens still carry
-their historical names (`swaybg-random-online`, `mpvpaper-online`, ...) so the
-same file keeps working on the Wayland machine; on X11 they select the
-hsetroot/xwinwrap backends.
+night light, network and Bluetooth. It opens in `$TERMINAL` (or `st`) when
+started without a terminal — from dmenu, a keybind or the desktop entry. The
+wallpaper mode tokens still carry their historical names
+(`swaybg-random-online`, `mpvpaper-online`, ...) so the same file keeps
+working on the Wayland machine; on X11 they select the hsetroot/xwinwrap
+backends.
 
 The dwm bar has three modes, stored as `BAR_STATUS`:
 
@@ -64,13 +67,17 @@ The dwm bar has three modes, stored as `BAR_STATUS`:
 - `minimal` — clock only
 - `off` — no status text
 
+Volume and clock use Nerd Font glyphs (`Symbols Nerd Font`), and switching
+modes restarts the status loop cleanly so the bar does not flicker.
+
 ## Dependencies
 
 Core: `xorg`, `dwm`, `st`, `dmenu`, `hsetroot`, `dunst`, `clipcat`, `whiptail`,
 `rsync`.
 
-Optional: `xwinwrap` + `mpv` (video wallpapers), `redshift` or `gammastep`
-(night light), `pamixer`/`wireplumber` (volume), `gnome-keyring`,
+Optional: `Symbols Nerd Font` (bar icons; the dwm font list falls back to it),
+`xwinwrap` + `mpv` (video wallpapers), `redshift` or `gammastep` (night
+light), `pamixer`/`wireplumber` (volume), `gnome-keyring`,
 `lxqt-policykit-agent` (or another polkit agent), `openrgb`.
 
 Build the suckless tools after updating:

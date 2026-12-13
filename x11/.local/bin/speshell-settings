@@ -157,17 +157,28 @@ status_pidfile() {
     printf '%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}/dwm-status.pid"
 }
 
-apply_bar() {
-    local pidfile pid
+stop_bar() {
+    local pidfile pid i
     pidfile=$(status_pidfile)
-    if [ -r "$pidfile" ]; then
-        pid=$(cat "$pidfile" 2>/dev/null)
-        case $pid in
-            ''|*[!0-9]*) ;;
-            *) kill -TERM "$pid" 2>/dev/null ;;
-        esac
-        rm -f "$pidfile"
-    fi
+    [ -r "$pidfile" ] || return 0
+    pid=$(cat "$pidfile" 2>/dev/null)
+    case $pid in
+        ''|*[!0-9]*) rm -f "$pidfile"; return 0 ;;
+    esac
+    kill -TERM "$pid" 2>/dev/null
+    # Wait for the old loop to actually die before starting another one: two
+    # loops writing xsetroot -name make the bar flicker between two strings.
+    i=0
+    while [ "$i" -lt 40 ] && kill -0 "$pid" 2>/dev/null; do
+        sleep 0.05
+        i=$((i + 1))
+    done
+    kill -KILL "$pid" 2>/dev/null
+    rm -f "$pidfile"
+}
+
+apply_bar() {
+    stop_bar
     if [ "$BAR_STATUS" = off ]; then
         command -v xsetroot >/dev/null 2>&1 && xsetroot -name "" 2>/dev/null
         return 0
@@ -339,6 +350,23 @@ update() {
     case " $KEYS " in *" $key "*) ;; *) return 2 ;; esac
     [ "$key" = WALLPAPER_DIR ] && val=$(normalize_dir "$val")
     case $key in
+        BAR_STATUS)
+            case $val in full|minimal|off) ;;
+                *) errbox "Status bar must be full, minimal or off."; return 1 ;;
+            esac ;;
+        WALLPAPER_MODE)
+            case $val in
+                mpvpaper-online|swaybg-random-online|swaybg-random|swaybg-local) ;;
+                *) errbox "Unknown wallpaper mode: $val"; return 1 ;;
+            esac ;;
+        VIDEO_FALLBACK_PREFERENCE)
+            case $val in still|video) ;;
+                *) errbox "Video fallback must be still or video."; return 1 ;;
+            esac ;;
+        AUDIO|NIGHT_LIGHT)
+            case $val in true|false) ;;
+                *) errbox "$key must be true or false."; return 1 ;;
+            esac ;;
         CURSOR_SIZE)
             case $val in ''|*[!0-9]*) errbox "Cursor size must be a number."; return 1 ;; esac ;;
         XKB_LAYOUT)
@@ -637,6 +665,24 @@ dump() {
 }
 
 load
+# Started from dmenu or a .desktop entry there is no tty, and whiptail needs
+# one. Re-exec inside the session terminal instead of failing with "not a
+# terminal" or doing nothing visible.
+if [ "$#" -eq 0 ] && [ -z "${SPESHELL_SETTINGS_IN_TERM:-}" ] &&
+    [ ! -t 0 ] && [ ! -t 1 ]; then
+    self=$0
+    case $self in
+        */*) self=$(CDPATH= cd -- "$(dirname -- "$self")" 2>/dev/null &&
+                       pwd -P)/$(basename -- "$self") ;;
+        *)   self=$(command -v -- "$self" 2>/dev/null) || self=$0 ;;
+    esac
+    for term in "${TERMINAL:-}" st foot alacritty kitty xterm; do
+        [ -n "$term" ] || continue
+        command -v "$term" >/dev/null 2>&1 || continue
+        SPESHELL_SETTINGS_IN_TERM=1 exec "$term" -e "$self" "$@"
+    done
+fi
+
 case ${1-} in
     '')         have_ui || { printf 'speshell-settings: whiptail is required for the menu.\n' >&2; exit 1; }
                 main_menu ;;
