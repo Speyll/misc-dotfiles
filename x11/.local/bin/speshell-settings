@@ -18,7 +18,7 @@ set -uo pipefail
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/session.env"
 BIN="${XDG_BIN_HOME:-$HOME/.local/bin}"
 
-KEYS="WALLPAPER_MODE VIDEO_FALLBACK_PREFERENCE WALLPAPER_DIR BAR_STATUS BAR_ITEMS CURSOR CURSOR_SIZE XKB_LAYOUT XKB_OPTIONS AUDIO NIGHT_LIGHT NIGHT_LIGHT_TEMP NIGHT_LIGHT_LAT NIGHT_LIGHT_LON"
+KEYS="WALLPAPER_MODE VIDEO_FALLBACK_PREFERENCE WALLPAPER_DIR BAR_STATUS BAR_ITEMS CURSOR CURSOR_SIZE XKB_LAYOUT XKB_OPTIONS AUDIO NIGHT_LIGHT NIGHT_LIGHT_TEMP NIGHT_LIGHT_START NIGHT_LIGHT_END NIGHT_LIGHT_LAT NIGHT_LIGHT_LON"
 
 # Bar segments, in display order. Everything here is cheap to poll: /proc and
 # /sys reads, with at most one helper process (df, once a minute).
@@ -33,6 +33,8 @@ load() {
     # default instead of keeping the value loaded earlier in this session.
     for _k in $KEYS; do unset "$_k"; done
     [ -r "$CONF" ] && . "$CONF"
+    LOCAL_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/session.local.env"
+    [ -r "$LOCAL_CONF" ] && . "$LOCAL_CONF"
     WALLPAPER_MODE=${WALLPAPER_MODE:-swaybg-local}
     VIDEO_FALLBACK_PREFERENCE=${VIDEO_FALLBACK_PREFERENCE:-still}
     WALLPAPER_DIR=${WALLPAPER_DIR:-${XDG_PICTURES_DIR:-$HOME/Pictures}/walls}
@@ -56,10 +58,13 @@ load() {
     XKB_LAYOUT=${XKB_LAYOUT:-us}
     XKB_OPTIONS=${XKB_OPTIONS:-}
     AUDIO=${AUDIO:-false}
-    NIGHT_LIGHT=${NIGHT_LIGHT:-true}
+    NIGHT_LIGHT=${NIGHT_LIGHT:-auto}
+    case $NIGHT_LIGHT in true) NIGHT_LIGHT=auto ;; false) NIGHT_LIGHT=off ;; esac
     NIGHT_LIGHT_TEMP=${NIGHT_LIGHT_TEMP:-4000}
-    NIGHT_LIGHT_LAT=${NIGHT_LIGHT_LAT:-36.7}
-    NIGHT_LIGHT_LON=${NIGHT_LIGHT_LON:-3.08}
+    NIGHT_LIGHT_START=${NIGHT_LIGHT_START:-20:00}
+    NIGHT_LIGHT_END=${NIGHT_LIGHT_END:-06:00}
+    NIGHT_LIGHT_LAT=${NIGHT_LIGHT_LAT:-}
+    NIGHT_LIGHT_LON=${NIGHT_LIGHT_LON:-}
 }
 
 valid_value() {
@@ -75,14 +80,30 @@ valid_value() {
 # settings (BAR_STATUS + BAR_ITEMS, XKB_LAYOUT + XKB_OPTIONS) land atomically
 # through the rename below instead of in two passes that can diverge.
 write_key() {
-    local tmp sep pairs=
+    local tmp sep pairs= target key
     [ $# -ge 2 ] && [ $(( $# % 2 )) -eq 0 ] || return 1
-    mkdir -p "${CONF%/*}" || return 1
-    [ -f "$CONF" ] || printf '# Session settings. See `speshell-settings --help`.\n' > "$CONF"
-    tmp=$(mktemp "${CONF}.XXXXXX") || return 1
     sep=$(printf '\037')
-    pairs="$1$sep$2"; shift 2
-    while [ $# -ge 2 ]; do pairs+="$sep$1$sep$2"; shift 2; done
+    case $1 in NIGHT_LIGHT_LAT|NIGHT_LIGHT_LON) target=$LOCAL_CONF ;; *) target=$CONF ;; esac
+    # Paired settings are rewritten atomically, but shared and machine-local
+    # values intentionally live in separate files.
+    while [ $# -ge 2 ]; do
+        key=$1
+        case $key in
+            NIGHT_LIGHT_LAT|NIGHT_LIGHT_LON) [ "$target" = "$LOCAL_CONF" ] || return 1 ;;
+            *) [ "$target" = "$CONF" ] || return 1 ;;
+        esac
+        pairs="${pairs:+$pairs$sep}$key$sep$2"
+        shift 2
+    done
+    mkdir -p "${target%/*}" || return 1
+    if [ ! -f "$target" ]; then
+        if [ "$target" = "$LOCAL_CONF" ]; then
+            printf '# Machine-local session settings. See speshell-settings.\n' > "$target"
+        else
+            printf '# Shared session settings. See speshell-settings.\n' > "$target"
+        fi
+    fi
+    tmp=$(mktemp "${target}.XXXXXX") || return 1
     if awk -v pairs="$pairs" -v sep="$sep" '
         BEGIN {
             nk = 0
@@ -97,9 +118,9 @@ write_key() {
         }
         { print }
         END { for (i = 1; i <= nk; i++) if (!(keys[i] in found)) print keys[i] "=\"" val[keys[i]] "\"" }
-    ' "$CONF" > "$tmp"; then
-        mv -f "$tmp" "$CONF" || { rm -f "$tmp"; return 1; }
-        chmod 644 "$CONF" 2>/dev/null
+    ' "$target" > "$tmp"; then
+        mv -f "$tmp" "$target" || { rm -f "$tmp"; return 1; }
+        chmod 644 "$target" 2>/dev/null
     else
         rm -f "$tmp"
         return 1
@@ -344,23 +365,15 @@ apply_wallpaper() {
 }
 
 apply_night_light() {
-    local cmd
-    if command -v redshift >/dev/null 2>&1; then
-        cmd=redshift
-    elif command -v gammastep >/dev/null 2>&1; then
-        cmd=gammastep
-    else
-        [ "$NIGHT_LIGHT" = true ] && errbox "redshift (or gammastep) is not installed."
-        return 0
-    fi
-    pkill -x redshift 2>/dev/null
-    pkill -x gammastep 2>/dev/null
-    [ "$NIGHT_LIGHT" = true ] || return 0
     if [ -z "${DISPLAY:-}" ]; then
         errbox "Not in an X11 session; night light will apply at next login."
         return 0
     fi
-    detach "$cmd" -l "$NIGHT_LIGHT_LAT:$NIGHT_LIGHT_LON" -t "6500:$NIGHT_LIGHT_TEMP"
+    [ -x "$BIN/x11-night-light" ] || {
+        errbox "x11-night-light helper not found in $BIN."
+        return 1
+    }
+    detach "$BIN/x11-night-light" apply
 }
 
 # --- Labels (human-readable, no internals leaked into the UI) --------------
@@ -496,11 +509,18 @@ label_network() {
 }
 
 label_night() {
-    if [ "$NIGHT_LIGHT" = true ]; then
-        echo "Enabled · ${NIGHT_LIGHT_TEMP} K"
-    else
-        echo "Disabled"
-    fi
+    case $NIGHT_LIGHT in
+        off|false) echo "Off" ;;
+        schedule) echo "Scheduled · ${NIGHT_LIGHT_START}-${NIGHT_LIGHT_END} · ${NIGHT_LIGHT_TEMP} K" ;;
+        on|always) echo "Always on · ${NIGHT_LIGHT_TEMP} K" ;;
+        *)
+            if [ -n "$NIGHT_LIGHT_LAT" ] && [ -n "$NIGHT_LIGHT_LON" ]; then
+                echo "Auto (solar) · ${NIGHT_LIGHT_TEMP} K · ${NIGHT_LIGHT_LAT}, ${NIGHT_LIGHT_LON}"
+            else
+                echo "Auto (solar) · ${NIGHT_LIGHT_TEMP} K · timezone location"
+            fi
+            ;;
+    esac
 }
 
 label_bluetooth() {
@@ -561,19 +581,48 @@ update() {
             case $val in still|video) ;;
                 *) errbox "Video fallback must be still or video."; return 1 ;;
             esac ;;
-        AUDIO|NIGHT_LIGHT)
+        AUDIO)
             case $val in true|false) ;;
-                *) errbox "$key must be true or false."; return 1 ;;
+                *) errbox "AUDIO must be true or false."; return 1 ;;
             esac ;;
+        NIGHT_LIGHT)
+            case $val in auto|schedule|on|off|true|false) ;;
+                *) errbox "Night-light mode must be auto, schedule, on or off."; return 1 ;;
+            esac
+            case $val in true) val=auto ;; false) val=off ;; esac
+            ;;
         CURSOR_SIZE)
             case $val in ''|*[!0-9]*) errbox "Cursor size must be a number."; return 1 ;; esac ;;
         XKB_LAYOUT)
             [ -n "$val" ] || { errbox "Keyboard layout cannot be empty."; return 1; } ;;
         NIGHT_LIGHT_TEMP)
-            case $val in ''|*[!0-9]*) errbox "Temperature must be a number."; return 1 ;; esac ;;
+            case $val in ''|*[!0-9]*) errbox "Temperature must be a number."; return 1 ;; esac
+            [ "$val" -ge 1000 ] && [ "$val" -le 6500 ] ||
+                { errbox "Temperature must be between 1000 K and 6500 K."; return 1; } ;;
+        NIGHT_LIGHT_START|NIGHT_LIGHT_END)
+            [[ $val =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] ||
+                { errbox "Time must use 24-hour HH:MM format."; return 1; }
+            if [ "$key" = NIGHT_LIGHT_START ] && { [[ $val < $NIGHT_LIGHT_END ]] || [ "$val" = "$NIGHT_LIGHT_END" ]; }; then
+                errbox "Night must start later than it ends (for example 20:00 to 06:00). Use mode On for continuous warmth."
+                return 1
+            fi
+            if [ "$key" = NIGHT_LIGHT_END ] && { [[ $val > $NIGHT_LIGHT_START ]] || [ "$val" = "$NIGHT_LIGHT_START" ]; }; then
+                errbox "Night must start later than it ends (for example 20:00 to 06:00). Use mode On for continuous warmth."
+                return 1
+            fi
+            ;;
         NIGHT_LIGHT_LAT|NIGHT_LIGHT_LON)
-            [[ $val =~ ^[-+]?[0-9]+([.][0-9]+)?$ ]] ||
-                { errbox "Coordinates must be numbers, for example 36.7."; return 1; } ;;
+            [ -z "$val" ] || [[ $val =~ ^[-+]?[0-9]+([.][0-9]+)?$ ]] ||
+                { errbox "Coordinates must be decimal numbers; leave empty to use the system timezone."; return 1; }
+            if [ -n "$val" ]; then
+                if [ "$key" = NIGHT_LIGHT_LAT ]; then
+                    awk -v v="$val" 'BEGIN { exit !(v >= -90 && v <= 90) }' ||
+                        { errbox "Latitude must be between -90 and 90."; return 1; }
+                else
+                    awk -v v="$val" 'BEGIN { exit !(v >= -180 && v <= 180) }' ||
+                        { errbox "Longitude must be between -180 and 180."; return 1; }
+                fi
+            fi ;;
     esac
     if ! valid_value "$val"; then
         errbox "Value contains characters that cannot be stored in $CONF."
@@ -876,25 +925,23 @@ pick_night_light() {
     local choice sel temp lat lon
     while :; do
         choice=$(ui "Night light" --notags --menu \
-            "Warm the screen colour at night.\nCurrently: $(label_onoff "$NIGHT_LIGHT"),
-$( [ "$NIGHT_LIGHT" = true ] && echo "temperature ${NIGHT_LIGHT_TEMP} K" || echo "no colour shift" )." \
-            14 76 6 \
-            "toggle" "Toggle night light$(cur "$NIGHT_LIGHT" true)" \
-            "temp"   "Colour temperature — ${NIGHT_LIGHT_TEMP} K" \
-            "lat"    "Latitude — ${NIGHT_LIGHT_LAT}" \
-            "lon"    "Longitude — ${NIGHT_LIGHT_LON}" \
-            "back"   "Back") || return 0
+            "Choose how X11 should warm the display.\nCurrently: $(label_night)." \
+            17 78 8 \
+            "auto" "Automatic — sunrise/sunset from location$(cur "$NIGHT_LIGHT" auto)" \
+            "schedule" "Fixed schedule — ${NIGHT_LIGHT_START} to ${NIGHT_LIGHT_END}$(cur "$NIGHT_LIGHT" schedule)" \
+            "on" "Always on — ${NIGHT_LIGHT_TEMP} K$(cur "$NIGHT_LIGHT" on)" \
+            "off" "Off$(cur "$NIGHT_LIGHT" off)" \
+            "temp" "Colour temperature — ${NIGHT_LIGHT_TEMP} K" \
+            "times" "Schedule times — ${NIGHT_LIGHT_START} / ${NIGHT_LIGHT_END}" \
+            "location" "Location — ${NIGHT_LIGHT_LAT:-system timezone}" \
+            "back" "Back") || return 0
         case $choice in
-            toggle)
-                if [ "$NIGHT_LIGHT" = true ]; then
-                    update NIGHT_LIGHT false && apply_night_light
-                else
-                    update NIGHT_LIGHT true && apply_night_light
-                fi
+            auto|schedule|on|off)
+                update NIGHT_LIGHT "$choice" && apply_night_light
                 ;;
             temp)
                 temp=$(ui "Colour temperature" --notags --menu \
-                    "Lower is warmer. 4000 K is a good default." 14 60 7 \
+                    "Lower is warmer. 4000 K is a balanced default." 14 60 7 \
                     "3000" "3000 K — very warm$(cur "$NIGHT_LIGHT_TEMP" 3000)" \
                     "3500" "3500 K — warm$(cur "$NIGHT_LIGHT_TEMP" 3500)" \
                     "4000" "4000 K — default$(cur "$NIGHT_LIGHT_TEMP" 4000)" \
@@ -902,17 +949,22 @@ $( [ "$NIGHT_LIGHT" = true ] && echo "temperature ${NIGHT_LIGHT_TEMP} K" || echo
                     "5000" "5000 K — very mild$(cur "$NIGHT_LIGHT_TEMP" 5000)" \
                     "custom" "Custom temperature…") || continue
                 if [ "$temp" = custom ]; then
-                    temp=$(ui "Colour temperature" --inputbox "Temperature in kelvin (e.g. 4000):" 9 56 "$NIGHT_LIGHT_TEMP") || continue
+                    temp=$(ui "Colour temperature" --inputbox "Temperature in kelvin (1000–6500):" 9 56 "$NIGHT_LIGHT_TEMP") || continue
                 fi
                 update NIGHT_LIGHT_TEMP "$temp" && apply_night_light
                 ;;
-            lat)
-                lat=$(ui "Night light location" --inputbox "Latitude (for example 36.7):" 9 60 "$NIGHT_LIGHT_LAT") || continue
-                update NIGHT_LIGHT_LAT "$lat" && apply_night_light
+            times)
+                sel=$(ui "Night starts" --inputbox "Start time (24-hour HH:MM):" 9 56 "$NIGHT_LIGHT_START") || continue
+                [[ $sel =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || { errbox "Use HH:MM (24-hour)."; continue; }
+                temp=$(ui "Night ends" --inputbox "End time (24-hour HH:MM):" 9 56 "$NIGHT_LIGHT_END") || continue
+                [[ $temp =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || { errbox "Use HH:MM (24-hour)."; continue; }
+                [[ $sel > $temp ]] || { errbox "Night must start later than it ends (for example 20:00 to 06:00). Use Always on for continuous warmth."; continue; }
+                write_key NIGHT_LIGHT_START "$sel" NIGHT_LIGHT_END "$temp" && apply_night_light
                 ;;
-            lon)
-                lon=$(ui "Night light location" --inputbox "Longitude (for example 3.08):" 9 60 "$NIGHT_LIGHT_LON") || continue
-                update NIGHT_LIGHT_LON "$lon" && apply_night_light
+            location)
+                lat=$(ui "Night-light location" --inputbox "Latitude (-90 to 90). Empty uses the system timezone:" 10 68 "$NIGHT_LIGHT_LAT") || continue
+                lon=$(ui "Night-light location" --inputbox "Longitude (-180 to 180). Empty uses the system timezone:" 10 68 "$NIGHT_LIGHT_LON") || continue
+                write_key NIGHT_LIGHT_LAT "$lat" NIGHT_LIGHT_LON "$lon" && apply_night_light
                 ;;
             *) return 0 ;;
         esac
@@ -978,6 +1030,7 @@ Usage: speshell-settings [option]
   (no option)      open the settings menu
   --dump           print the stored values
   --apply          apply wallpaper, bar, cursor, keyboard and night light now
+  --night-light    apply the configured X11 night-light mode
   --set KEY VALUE  store one value (apply with --apply)
   --help           this text
 
@@ -1015,6 +1068,7 @@ case ${1-} in
                 main_menu ;;
     --dump)     dump ;;
     --apply)    rc=0; apply_cursor; apply_keyboard; apply_bar || rc=1; apply_wallpaper; apply_night_light; exit $rc ;;
+    --night-light) apply_night_light ;;
     --set)      [ $# -eq 3 ] || { usage >&2; exit 2; }
                 update "$2" "$3"; exit $? ;;
     --help|-h)  usage ;;
