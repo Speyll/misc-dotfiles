@@ -234,7 +234,7 @@ night_schedule_loop() {
     done
 }
 
-apply_night_light() {
+night_apply() {
     local cmd runtime
     [ -n "${DISPLAY:-}" ] || { errbox "Not in an X11 session; night light will apply at next login."; return 0; }
     case $NIGHT_LIGHT_TEMP in ''|*[!0-9]*) errbox "Temperature must be numeric."; return 1 ;; esac
@@ -1193,7 +1193,9 @@ case ${1-} in
                 main_menu ;;
     --dump)     dump ;;
     --apply)    rc=0; apply_cursor; apply_keyboard; apply_bar || rc=1; apply_wallpaper; apply_night_light; exit $rc ;;
-    --night-light) apply_night_light ;;\n    --night-light-stop) night_stop_owned "$(night_pidfile)" scheduler; night_stop_owned "$(night_daemon_pidfile)" daemon ;;\n    --night-light-schedule) [ "$#" -eq 2 ] || exit 2; night_schedule_loop "$2" ;;
+    --night-light) apply_night_light ;;
+    --night-light-stop) night_stop_owned "$(night_pidfile)" scheduler; night_stop_owned "$(night_daemon_pidfile)" daemon ;;
+    --night-light-schedule) [ "$#" -eq 2 ] || exit 2; night_schedule_loop "$2" ;;
     --set)      [ $# -eq 3 ] || { usage >&2; exit 2; }
                 update "$2" "$3"; exit $? ;;
     --help|-h)  usage ;;
