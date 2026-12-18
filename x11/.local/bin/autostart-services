@@ -4,11 +4,13 @@
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/session.env"
 unset BAR_STATUS BAR_ITEMS
 [ -r "$CONFIG" ] && . "$CONFIG"
+LOCAL_ENV="${XDG_CONFIG_HOME:-$HOME/.config}/session.local.env"
+[ -r "$LOCAL_ENV" ] && . "$LOCAL_ENV"
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
 AUDIO=${AUDIO:-false}
-NIGHT_LIGHT=${NIGHT_LIGHT:-true}
+NIGHT_LIGHT=${NIGHT_LIGHT:-auto}
 BAR_STATUS=${BAR_STATUS:-full}
 
 # --- Audio stack (systemd-aware / Void Linux fallback) ---
@@ -36,16 +38,11 @@ if have dunst; then dunst & fi
 if have clipcatd; then clipcatd & fi
 if have openrgb; then openrgb --profile pureWhite & fi
 
-# --- Night light (redshift/gammastep) ---
-if [ "$NIGHT_LIGHT" != false ]; then
-    lat=${NIGHT_LIGHT_LAT:-36.7}
-    lon=${NIGHT_LIGHT_LON:-3.08}
-    temp=${NIGHT_LIGHT_TEMP:-4000}
-    if have redshift; then
-        redshift -l "$lat:$lon" -t "6500:$temp" &
-    elif have gammastep; then
-        gammastep -l "$lat:$lon" -t "6500:$temp" &
-    fi
+# --- Night light ---
+# One controller owns Redshift/Gammastep in X11. The same entry point is
+# used by the settings UI, so login and live changes cannot disagree.
+if [ -x "$HOME/.local/bin/speshell-settings" ]; then
+    "$HOME/.local/bin/speshell-settings" --night-light &
 fi
 
 # --- dwm status text ---

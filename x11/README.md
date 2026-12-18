@@ -4,7 +4,8 @@ A deliberately small X11 setup layered on top of the main
 [dotfiles](https://github.com/Speyll/dotfiles) repository. The main repo owns
 the shared pieces (`~/.config/session.env`, shell config, editor, fonts, ...).
 This directory only replaces the Wayland-specific session files with X11
-equivalents.
+equivalents. GTK CSS and the Porcelain Qt palettes/stylesheets remain owned by
+the main repo; the X11 session selects `qt5ct` for Qt 5 and `qt6ct` for Qt 6.
 
 ## Layout
 
@@ -20,7 +21,7 @@ equivalents.
 | `.local/bin/speshell-settings` | X11 settings UI for `session.env` |
 | `.local/bin/x11-update` | Installs/updates this overlay plus the main dotfiles |
 | `.local/share/applications/speshell-settings.desktop` | X11 launcher entry (opens the UI in a terminal) |
-| `.profile` | Login-shell env (`TERMINAL=st`, XDG dirs, PATH); shell config itself comes from the main repo |
+| `.profile` | Login-shell env (`TERMINAL=st`, XDG dirs, PATH, Qt 5/6 theme selectors); shell config itself comes from the main repo |
 | `.config/dunst/dunstrc` | Notification daemon styling (Porcelain) |
 | `.config/clipcat/*` | Clipboard-history daemon/menu config |
 | `Downloads/{dwm,st,dmenu}` | `config.def.h` templates only (Porcelain palette); `x11-update --build` fetches upstream sources and installs with these |
@@ -57,7 +58,11 @@ speshell-settings
 ```
 
 to change the wallpaper (mode, video fallback and folder in one section),
-status bar, cursor, keyboard, audio, night light, network and Bluetooth. It opens in `$TERMINAL` (or `st`) when
+status bar, cursor, keyboard, audio, night light, network and Bluetooth. Night light supports
+automatic solar mode, a fixed overnight schedule, always-on and off.
+Location overrides are stored in the untracked `session.local.env`; when
+coordinates are unset, automatic mode uses the offline system-timezone lookup
+shared with the Wayland setup. It opens in `$TERMINAL` (or `st`) when
 started without a terminal — from dmenu, a keybind or the desktop entry.
 Navigation is by keyboard (this whiptail build has no mouse support); Esc
 goes back one menu and quits at the overview. The
@@ -89,7 +94,7 @@ Core: `xorg`, `dwm`, `st`, `dmenu`, `hsetroot`, `dunst`, `clipcat`, `whiptail`,
 
 Optional: `Symbols Nerd Font` (bar icons; the dwm font list falls back to it),
 `xwinwrap` + `mpv` (video wallpapers), `curl` + `xrandr` (online wallpapers,
-monitor detection), `redshift` or `gammastep` (night light),
+monitor detection), `redshift` or `gammastep` (night light; either backend supports the controller),
 `pamixer`/`wireplumber` (volume), `brightnessctl` (backlight keys),
 `maim` + `xclip` (screenshots), `nmcli`/`nmtui` and `bluetoothctl`/`bluetui`
 (settings network/Bluetooth entries), `gnome-keyring`,
