@@ -41,8 +41,8 @@ if have openrgb; then openrgb --profile pureWhite & fi
 # --- Night light ---
 # One controller owns Redshift/Gammastep in X11. The same entry point is
 # used by the settings UI, so login and live changes cannot disagree.
-if [ -x "$HOME/.local/bin/x11-night-light" ]; then
-    "$HOME/.local/bin/x11-night-light" apply &
+if [ -x "$HOME/.local/bin/speshell-settings" ]; then
+    "$HOME/.local/bin/speshell-settings" --night-light &
 fi
 
 # --- dwm status text ---
