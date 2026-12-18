@@ -18,7 +18,6 @@ equivalents.
 | `.local/bin/dwm-status` | Tiny `xsetroot -name` loop for the dwm bar |
 | `.local/bin/dmenu-desktop` | `.desktop` launcher for dmenu |
 | `.local/bin/speshell-settings` | X11 settings UI for `session.env` |
-| `.local/bin/x11-night-light` | Redshift/Gammastep controller for automatic, scheduled and manual warmth |
 | `.local/bin/x11-update` | Installs/updates this overlay plus the main dotfiles |
 | `.local/share/applications/speshell-settings.desktop` | X11 launcher entry (opens the UI in a terminal) |
 | `.profile` | Login-shell env (`TERMINAL=st`, XDG dirs, PATH); shell config itself comes from the main repo |
