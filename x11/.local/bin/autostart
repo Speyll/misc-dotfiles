@@ -27,7 +27,7 @@ detach() {
 # 1. Clean previous session daemons. Never touch dwm itself, and never kill a
 # plain mpv — only the wallpaper instance that xwinwrap owns.
 # Stop the previous fixed-schedule controller before clearing its backend.
-[ -x "$HOME/.local/bin/x11-night-light" ] && "$HOME/.local/bin/x11-night-light" stop 2>/dev/null
+[ -x "$HOME/.local/bin/speshell-settings" ] && "$HOME/.local/bin/speshell-settings" --night-light-stop 2>/dev/null
 killall -q dunst redshift gammastep clipcatd openrgb lxqt-policykit-agent 2>/dev/null
 pkill -f '[x]winwrap' 2>/dev/null
 pkill -f '[m]pv -wid WID' 2>/dev/null
