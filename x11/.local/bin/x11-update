@@ -371,7 +371,6 @@ for f in \
     "$HOME/.local/bin/dmenu-desktop" \
     "$HOME/.local/bin/dwm-status" \
     "$HOME/.local/bin/speshell-settings" \
-    "$HOME/.local/bin/x11-night-light" \
     "$HOME/.local/bin/x11-update"; do
     [ -f "$f" ] && [ ! -x "$f" ] && chmod +x "$f" 2>/dev/null
 done
