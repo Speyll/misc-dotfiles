@@ -32,7 +32,8 @@ case ":${PATH:-}:" in
     *":$HOME/.local/bin:"*) ;;
     *) PATH="$HOME/.local/bin${PATH:+:$PATH}"; export PATH ;;
 esac
-export QT_QPA_PLATFORMTHEME=qt6ct
+export QT_QPA_PLATFORMTHEME=qt5ct
+export QT_QPA_PLATFORMTHEME_QT6=qt6ct
 export GTK_USE_PORTAL=1
 export NO_AT_BRIDGE=1
 
